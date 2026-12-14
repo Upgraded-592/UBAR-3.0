@@ -22,6 +22,7 @@ namespace Ubar3;
 /// MusicPlayerWindow.KaraokeWord objects.
 ///
 /// Provider routes:
+///  0. Better Lyrics Unison (highest priority)
 ///  1. Spicy Lyrics
 ///  2. AMLL search
 ///  3. Better Lyrics TTML
@@ -107,7 +108,7 @@ public sealed class LyricsProviderManager
     /// Finds lyrics using the available providers and returns the strongest
     /// candidate found.
     /// spotifyTrackId is optional, but required by Spicy Lyrics.
-    /// isrc is optional, but helps LRCLIB and lrc.red find the exact recording.
+    /// isrc is optional, but helps AMLL LRCLIB and lrc.red find the exact recording.
     /// durationSeconds is optional and helps rank matching results.
     /// </summary>
     public async Task<LyricsCandidate?> GetLyricsAsync(
@@ -1455,7 +1456,7 @@ public sealed class LyricsProviderManager
     {
         string url =
             "https://api.lyrics.ovh/v1/" +
-            $"{EscapePath(artist)}/{EscapePath(title)}";
+            $"{Escape(artist)}/{Escape(title)}";
 
         try
         {
@@ -2369,19 +2370,18 @@ public sealed class LyricsProviderManager
     private static string Escape(string value) =>
         Uri.EscapeDataString(value);
 
-    private static string EscapePath(string value) =>
-        Uri.EscapeDataString(value);
+    private static readonly Regex Whitespace = new(@"\s+", RegexOptions.Compiled);
 
     private static string CleanQuery(string value)
     {
-        return Regex.Replace(value.Trim(), @"\s+", " ");
+        return Whitespace.Replace(value.Trim(), " ");
     }
 
     private static void LogProviderFailure(
         string provider,
         Exception exception)
     {
-        Console.WriteLine(
+        Logger.Log(
             $"[Lyrics:{provider}] " +
             $"{exception.GetType().Name}: {exception.Message}"
         );

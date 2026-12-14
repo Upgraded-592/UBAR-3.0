@@ -5,7 +5,6 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Media;
 using static Microsoft.UI.Colors;
-using Microsoft.UI.Xaml.Media.Animation;
 using Windows.Media.Control;
 using System;
 
@@ -28,7 +27,10 @@ public sealed class MusicModule : IUbarModule
     private Image? _albumArt;
     private LinearGradientBrush? _titleProgressBrush;
     private DispatcherQueue? _bugFixer;
-    private Storyboard? _progSB;
+    // Steps the title gradient while playing; stopped when paused, idle or disabled.
+    private DispatcherQueueTimer? _progTimer;
+    private DateTimeOffset _progAnchor;
+    private TimeSpan _progDuration;
     private MusicPlayerWindow? _musicFlyout;
     private DateTimeOffset _flyoutClosedAt;
     // Bumped on every refresh request; a refresh that finishes after a newer one started drops its result.
@@ -177,7 +179,7 @@ public sealed class MusicModule : IUbarModule
         UnsubscribeFromSession(_currentSession);
         _currentSession = null;
         _refreshVersion++;
-        _progSB?.Stop();
+        _progTimer?.Stop();
         _musicFlyout?.Close();
         _musicFlyout = null;
     }
@@ -283,7 +285,7 @@ public sealed class MusicModule : IUbarModule
                 _titleText?.Text = "Nothing playing";
                 _artistText?.Text = "";
                 _albumArt?.Source = null;
-                _progSB?.Stop();
+                _progTimer?.Stop();
                 SetProgress(0);
                 return;
             }
@@ -320,7 +322,7 @@ public sealed class MusicModule : IUbarModule
     // UI thread only. Restarts the title gradient from the current position; runs only while playing.
     private void UpdateProgress()
     {
-        _progSB?.Stop();
+        _progTimer?.Stop();
         var session = _currentSession;
         if (session == null || _titleProgressBrush == null)
             return;
@@ -349,30 +351,36 @@ public sealed class MusicModule : IUbarModule
             double progress = Math.Clamp(position.TotalSeconds / duration.TotalSeconds, 0, 1);
             SetProgress(progress);
 
-            var remaining = duration - position;
-            if (!playing || remaining <= TimeSpan.Zero)
+            if (!playing || position >= duration)
                 return;
 
-            _progSB = new Storyboard();
-            for (int i = 1; i <= 2; i++)
-            {
-                var anim = new DoubleAnimation
-                {
-                    From = progress,
-                    To = 1,
-                    Duration = new Duration(remaining),
-                    EnableDependentAnimation = true,
-                };
-                Storyboard.SetTarget(anim, _titleProgressBrush.GradientStops[i]);
-                Storyboard.SetTargetProperty(anim, "Offset");
-                _progSB.Children.Add(anim);
-            }
-            _progSB.Begin();
+            // A dependent (UI-thread) animation would redraw the text ~60x/s for the whole song;
+            // the gradient moves ~0.5%/s, so stepping it twice a second looks the same.
+            _progAnchor = DateTimeOffset.UtcNow - position;
+            _progDuration = duration;
+            _progTimer ??= CreateProgressTimer();
+            _progTimer?.Start();
         }
         catch (Exception ex)
         {
             Logger.Log($"[Music] Progress update failed: {ex.Message}");
         }
+    }
+
+    private DispatcherQueueTimer? CreateProgressTimer()
+    {
+        var timer = _bugFixer?.CreateTimer();
+        if (timer == null)
+            return null;
+        timer.Interval = TimeSpan.FromMilliseconds(500);
+        timer.Tick += (_, _) =>
+        {
+            double progress = (DateTimeOffset.UtcNow - _progAnchor).TotalSeconds / _progDuration.TotalSeconds;
+            SetProgress(Math.Clamp(progress, 0, 1));
+            if (progress >= 1)
+                timer.Stop();
+        };
+        return timer;
     }
 
     private void SetProgress(double progress)

@@ -384,8 +384,8 @@ public static class QQ
     }
 
     // [0-9], not \d: \d matches non-ASCII digits that int.Parse rejects.
-    private static readonly Regex LrcLineRegex = new(
-        @"\[([0-9]{1,2}):([0-9]{2})(?:[.:]([0-9]{1,3}))?\](.*)", RegexOptions.Compiled);
+    private static readonly Regex LrcStampRegex = new(
+        @"\[([0-9]{1,2}):([0-9]{2})(?:[.:]([0-9]{1,3}))?\]", RegexOptions.Compiled);
 
     private static List<MusicPlayerWindow.KaraokeWord> ParseLrc(
         string lrc)
@@ -394,33 +394,39 @@ public static class QQ
 
         foreach (string line in WebUtility.HtmlDecode(lrc).TrimStart('﻿').Split('\n'))
         {
-            var match = LrcLineRegex.Match(line.TrimEnd('\r'));
+            // "[t1][t2]text" repeats one line at several times: one entry per timestamp.
+            var stamps = LrcStampRegex.Matches(line.TrimEnd('\r'));
 
-            if (!match.Success)
+            if (stamps.Count == 0)
                 continue;
 
-            int minutes = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
-            int seconds = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
+            string text = LrcStampRegex.Replace(line.TrimEnd('\r'), "").Trim();
 
-            string fraction = match.Groups[3].Value;
+            if (string.IsNullOrWhiteSpace(text))
+                continue;
 
-            double milliseconds = fraction.Length switch
+            foreach (Match match in stamps)
             {
-                1 => int.Parse(fraction, CultureInfo.InvariantCulture) * 100,
-                2 => int.Parse(fraction, CultureInfo.InvariantCulture) * 10,
-                3 => int.Parse(fraction, CultureInfo.InvariantCulture),
-                _ => 0
-            };
+                int minutes = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+                int seconds = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
 
-            double time =
-                minutes * 60 +
-                seconds +
-                milliseconds / 1000.0;
+                string fraction = match.Groups[3].Value;
 
-            string text = match.Groups[4].Value.Trim();
+                double milliseconds = fraction.Length switch
+                {
+                    1 => int.Parse(fraction, CultureInfo.InvariantCulture) * 100,
+                    2 => int.Parse(fraction, CultureInfo.InvariantCulture) * 10,
+                    3 => int.Parse(fraction, CultureInfo.InvariantCulture),
+                    _ => 0
+                };
 
-            if (!string.IsNullOrWhiteSpace(text))
+                double time =
+                    minutes * 60 +
+                    seconds +
+                    milliseconds / 1000.0;
+
                 entries.Add((time, text));
+            }
         }
 
         entries = entries
