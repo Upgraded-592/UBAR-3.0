@@ -8,6 +8,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -67,54 +68,69 @@ public static class QQ
                 if (!SameArtist(song.Artists, artist))
                     continue;
 
-                // Prefer actual word-synchronized QQ QRC lyrics.
-                var wordLyrics = await FetchQrcAsync(
-                    song.Mid,
-                    cancellationToken);
-
-                if (wordLyrics is { Count: > 0 })
+                // One song's failed download must not stop the next candidate or the LRC fallback.
+                try
                 {
-                    return new LyricsCandidate
-                    {
-                        Provider = "QQ Music",
-                        Attribution = "Lyrics provided by QQ Music",
-                        ProviderPriority = 250,
-                        SyncType = "Word",
-                        IsWordSynced = true,
-                        Words = wordLyrics
-                    };
-                }
+                    // Prefer actual word-synchronized QQ QRC lyrics.
+                    var wordLyrics = await FetchQrcAsync(
+                        song.Mid,
+                        cancellationToken);
 
-                // Fall back to regular synchronized LRC lyrics.
-                var lrc = await FetchLrcAsync(
-                    song.Mid,
-                    cancellationToken);
-
-                if (!string.IsNullOrWhiteSpace(lrc))
-                {
-                    var parsed = ParseLrc(lrc);
-
-                    if (parsed.Count > 0)
+                    // Same tier as the Better Lyrics QQ route (90/80); Unison and Spicy rank above.
+                    if (wordLyrics is { Count: > 0 })
                     {
                         return new LyricsCandidate
                         {
                             Provider = "QQ Music",
-                            ProviderPriority = 250,
+                            Source = "QQ Music",
                             Attribution = "Lyrics provided by QQ Music",
-                            SyncType = "Line",
-                            Words = parsed
+                            ProviderPriority = 90,
+                            SyncType = "Word",
+                            IsWordSynced = true,
+                            Words = wordLyrics
                         };
                     }
+
+                    // Fall back to regular synchronized LRC lyrics.
+                    var lrc = await FetchLrcAsync(
+                        song.Mid,
+                        cancellationToken);
+
+                    if (!string.IsNullOrWhiteSpace(lrc))
+                    {
+                        var parsed = ParseLrc(lrc);
+
+                        if (parsed.Count > 0)
+                        {
+                            return new LyricsCandidate
+                            {
+                                Provider = "QQ Music",
+                                Source = "QQ Music",
+                                ProviderPriority = 80,
+                                Attribution = "Lyrics provided by QQ Music",
+                                SyncType = "Line",
+                                Words = parsed
+                            };
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Log($"[Lyrics:QQ] {song.Mid}: {ex.GetType().Name}: {ex.Message}");
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[Lyrics:QQ] {ex.Message}");
+            Logger.Log($"[Lyrics:QQ] {ex.GetType().Name}: {ex.Message}");
         }
 
         return null;
@@ -128,25 +144,27 @@ public static class QQ
         string query,
         CancellationToken ct)
     {
-        var payload = new
+        // JsonObject, not anonymous types: Release trims reflection metadata, and
+        // JsonSerializer on an anonymous type can then emit "{}" or throw.
+        var payload = new JsonObject
         {
-            req_1 = new
+            ["req_1"] = new JsonObject
             {
-                module = "music.search.SearchCgiService",
-                method = "DoSearchForQQMusicDesktop",
-                param = new
+                ["module"] = "music.search.SearchCgiService",
+                ["method"] = "DoSearchForQQMusicDesktop",
+                ["param"] = new JsonObject
                 {
-                    num_per_page = 8,
-                    page_num = 1,
-                    query,
-                    search_type = 0
+                    ["num_per_page"] = 8,
+                    ["page_num"] = 1,
+                    ["query"] = query,
+                    ["search_type"] = 0
                 }
             }
         };
 
         using var document = await PostJsonAsync(
             BaseUrl,
-            JsonSerializer.Serialize(payload),
+            payload.ToJsonString(),
             ct);
 
         var root = document.RootElement;
@@ -216,29 +234,29 @@ public static class QQ
         if (mids.Count == 0)
             return new List<Song>();
 
-        var detailsPayload = new
+        var detailsPayload = new JsonObject
         {
-            comm = new
+            ["comm"] = new JsonObject
             {
-                ct = "19",
-                cv = "1859",
-                uin = "0"
+                ["ct"] = "19",
+                ["cv"] = "1859",
+                ["uin"] = "0"
             },
-            req_1 = new
+            ["req_1"] = new JsonObject
             {
-                module = "music.trackInfo.UniformRuleCtrl",
-                method = "CgiGetTrackInfo",
-                param = new
+                ["module"] = "music.trackInfo.UniformRuleCtrl",
+                ["method"] = "CgiGetTrackInfo",
+                ["param"] = new JsonObject
                 {
-                    types = mids.Select(_ => 0).ToArray(),
-                    mids
+                    ["types"] = new JsonArray(mids.Select(_ => (JsonNode?)JsonValue.Create(0)).ToArray()),
+                    ["mids"] = new JsonArray(mids.Select(mid => (JsonNode?)JsonValue.Create(mid)).ToArray())
                 }
             }
         };
 
         using var details = await PostJsonAsync(
             BaseUrl,
-            JsonSerializer.Serialize(detailsPayload),
+            detailsPayload.ToJsonString(),
             ct);
 
         var detailsRoot = details.RootElement;
@@ -268,33 +286,33 @@ public static class QQ
     private static async Task<List<MusicPlayerWindow.KaraokeWord>?>
         FetchQrcAsync(string songMid, CancellationToken ct)
     {
-        var payload = new
+        var payload = new JsonObject
         {
-            comm = new
+            ["comm"] = new JsonObject
             {
-                ct = "19",
-                cv = "1873",
-                uin = "0"
+                ["ct"] = "19",
+                ["cv"] = "1873",
+                ["uin"] = "0"
             },
-            req = new
+            ["req"] = new JsonObject
             {
-                module = "music.musichallSong.PlayLyricInfo",
-                method = "GetPlayLyricInfo",
-                param = new
+                ["module"] = "music.musichallSong.PlayLyricInfo",
+                ["method"] = "GetPlayLyricInfo",
+                ["param"] = new JsonObject
                 {
-                    songMID = songMid,
-                    qrc = 1,
-                    qrc_t = 0,
-                    trans = 1,
-                    roma = 1,
-                    crypt = 1
+                    ["songMID"] = songMid,
+                    ["qrc"] = 1,
+                    ["qrc_t"] = 0,
+                    ["trans"] = 1,
+                    ["roma"] = 1,
+                    ["crypt"] = 1
                 }
             }
         };
 
         using var document = await PostJsonAsync(
             BaseUrl,
-            JsonSerializer.Serialize(payload),
+            payload.ToJsonString(),
             ct);
 
         var root = document.RootElement;
@@ -365,31 +383,32 @@ public static class QQ
         return lyric;
     }
 
+    // [0-9], not \d: \d matches non-ASCII digits that int.Parse rejects.
+    private static readonly Regex LrcLineRegex = new(
+        @"\[([0-9]{1,2}):([0-9]{2})(?:[.:]([0-9]{1,3}))?\](.*)", RegexOptions.Compiled);
+
     private static List<MusicPlayerWindow.KaraokeWord> ParseLrc(
         string lrc)
     {
         var entries = new List<(double Time, string Text)>();
 
-        var regex = new Regex(
-            @"\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\](.*)");
-
-        foreach (string line in lrc.Split('\n'))
+        foreach (string line in WebUtility.HtmlDecode(lrc).TrimStart('﻿').Split('\n'))
         {
-            var match = regex.Match(line.TrimEnd('\r'));
+            var match = LrcLineRegex.Match(line.TrimEnd('\r'));
 
             if (!match.Success)
                 continue;
 
-            int minutes = int.Parse(match.Groups[1].Value);
-            int seconds = int.Parse(match.Groups[2].Value);
+            int minutes = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+            int seconds = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
 
             string fraction = match.Groups[3].Value;
 
             double milliseconds = fraction.Length switch
             {
-                1 => int.Parse(fraction) * 100,
-                2 => int.Parse(fraction) * 10,
-                3 => int.Parse(fraction),
+                1 => int.Parse(fraction, CultureInfo.InvariantCulture) * 100,
+                2 => int.Parse(fraction, CultureInfo.InvariantCulture) * 10,
+                3 => int.Parse(fraction, CultureInfo.InvariantCulture),
                 _ => 0
             };
 
@@ -570,20 +589,12 @@ public static class QQ
             .Trim();
     }
 
-    private static bool SameTitle(string a, string b)
-    {
-        return Normalize(a) == Normalize(b);
-    }
+    // Shared rule: tolerates "(feat. X)" / " - Remastered" tails; substrings need 4+ characters.
+    private static bool SameTitle(string a, string b) =>
+        LyricsProviderManager.SameTrackText(a, b);
 
-    private static bool SameArtist(string result, string requested)
-    {
-        string a = Normalize(result);
-        string b = Normalize(requested);
-
-        return a.Length > 0 &&
-               b.Length > 0 &&
-               (a.Contains(b) || b.Contains(a));
-    }
+    private static bool SameArtist(string result, string requested) =>
+        LyricsProviderManager.SameTrackText(result, requested);
 }
 
 // ==================================================================
@@ -596,10 +607,10 @@ internal static class QrcCodec
         Encoding.ASCII.GetBytes("!@#)(*$%123ZXC!@!@#)(NHL");
 
     private static readonly Regex LineRegex =
-        new(@"^\[(\d+),(\d+)](.*)$");
+        new(@"^\[([0-9]{1,9}),([0-9]{1,9})](.*)$");
 
     private static readonly Regex TokenRegex =
-        new(@"(.*?)\((\d+),(\d+)\)");
+        new(@"(.*?)\(([0-9]{1,9}),([0-9]{1,9})\)");
 
     public static string? Decrypt(string hex)
     {
@@ -620,14 +631,24 @@ internal static class QrcCodec
                 input,
                 CompressionMode.Decompress);
 
+            // Lyrics are a few KB; cap the output so a hostile payload cannot inflate without bound.
+            const int MaxBytes = 2 * 1024 * 1024;
             using var output = new MemoryStream();
+            byte[] buffer = new byte[16 * 1024];
+            int read;
+            while ((read = inflater.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                if (output.Length + read > MaxBytes)
+                    return null;
+                output.Write(buffer, 0, read);
+            }
 
-            inflater.CopyTo(output);
-
-            return Encoding.UTF8.GetString(output.ToArray());
+            return Encoding.UTF8.GetString(output.ToArray()).TrimStart('﻿');
         }
-        catch
+        catch (Exception ex)
         {
+            // Wrong key or corrupt payload; the caller falls back to plain LRC.
+            Logger.Log($"[Lyrics:QQ] QRC decrypt failed: {ex.GetType().Name}: {ex.Message}");
             return null;
         }
     }
@@ -659,7 +680,8 @@ internal static class QrcCodec
 
             if (offsetMatch.Success)
             {
-                offset = long.Parse(offsetMatch.Groups[1].Value);
+                if (long.TryParse(offsetMatch.Groups[1].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long parsedOffset))
+                    offset = parsedOffset;
                 continue;
             }
 
@@ -668,14 +690,10 @@ internal static class QrcCodec
             if (!lineMatch.Success)
                 continue;
 
-            long lineStart =
-                Math.Max(0, long.Parse(lineMatch.Groups[1].Value) + offset);
-
-            long lineDuration = long.Parse(lineMatch.Groups[2].Value);
-
             string text = lineMatch.Groups[3].Value;
 
             var tokens = TokenRegex.Matches(text);
+            int wordsBefore = result.Count;
 
             foreach (Match token in tokens)
             {
@@ -685,11 +703,12 @@ internal static class QrcCodec
                 if (string.IsNullOrEmpty(word))
                     continue;
 
+                // Groups are at most 9 digits, so these parses cannot overflow.
                 long wordStart =
-                    Math.Max(0, long.Parse(token.Groups[2].Value) + offset);
+                    Math.Max(0, long.Parse(token.Groups[2].Value, CultureInfo.InvariantCulture) + offset);
 
                 long wordDuration =
-                    long.Parse(token.Groups[3].Value);
+                    long.Parse(token.Groups[3].Value, CultureInfo.InvariantCulture);
 
                 double start = wordStart / 1000.0;
                 double end = (wordStart + wordDuration) / 1000.0;
@@ -707,7 +726,9 @@ internal static class QrcCodec
                 });
             }
 
-            lineIndex++;
+            // Only count lines that produced words, so LineIndex has no gaps.
+            if (result.Count > wordsBefore)
+                lineIndex++;
         }
 
         return result
