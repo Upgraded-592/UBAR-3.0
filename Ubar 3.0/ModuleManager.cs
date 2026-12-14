@@ -149,40 +149,16 @@ public sealed class ModuleManager : IDisposable
 
     private void Save()
     {
-        // Convert ModuleSlots back to BarModules for existing persistence layer
-        var barModules = _slots.Select(s => new BarModule
+        ModuleLayoutService.SaveLayout(_slots.Select(s => new UbarShared.Configuration.ModuleLayoutEntry
         {
-            // BarModule uses BarModuleId enum; for native modules map Id string to enum,
-            // for extensibility store as custom id string in a wrapper
-            Id = MapToBarModuleId(s.Module.Id),
+            Id = s.Module.Id,
             DisplayName = s.Module.DisplayName,
             Glyph = s.Module.Glyph,
-            Slot = (BarSlot)(int)s.Alignment,
+            Slot = (UbarShared.Configuration.ModuleSlot)(int)s.Alignment,
             Order = s.Order,
             IsVisible = s.IsVisible,
-        });
-        ModuleLayoutService.SaveLayout(barModules);
+        }));
     }
-
-    private static BarModuleId MapToBarModuleId(string id) => id switch
-    {
-        "launcher"    => BarModuleId.Launcher,
-        "calendar"    => BarModuleId.Calendar,
-        "clock"       => BarModuleId.Clock,
-        "cpu"         => BarModuleId.Cpu,
-        "ram"         => BarModuleId.Ram,
-        "battery"     => BarModuleId.Battery,
-        "cputemp"     => BarModuleId.CpuTemp,
-        "gputemp"     => BarModuleId.GpuTemp,
-        "gpu"         => BarModuleId.Gpu,
-        "vram"        => BarModuleId.Vram,
-        "weather"     => BarModuleId.Weather,
-        "music"       => BarModuleId.Music,
-        "bluetooth"   => BarModuleId.Bluetooth,
-        "wifi"        => BarModuleId.Wifi,
-        "exit"        => BarModuleId.Exit,
-        _             => BarModuleId.Exit,  // fallback
-    };
 
     // ------------------------------------------------------------------ helpers
 

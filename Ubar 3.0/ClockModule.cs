@@ -49,7 +49,30 @@ public sealed class ClockModule : IUbarModule
             VerticalAlignment = VerticalAlignment.Center,
         };
         host.Children.Add(_text);
+
+        // World clocks: built when the tooltip opens, so the times are current.
+        var tip = new ToolTip();
+        tip.Opened += (_, _) => tip.Content = WorldClockText(DateTime.UtcNow,
+            UbarShared.Configuration.SettingsStore.LoadGeneralSettings().WorldClockZones);
+        ToolTipService.SetToolTip(host, tip);
         return host;
+    }
+
+    internal static string WorldClockText(DateTime utcNow, IEnumerable<string> zoneIds)
+    {
+        var lines = new List<string> { $"Local  {DateTime.Now:ddd hh:mm tt}" };
+        foreach (var id in zoneIds)
+        {
+            // FindSystemTimeZoneById accepts both Windows and IANA ids on .NET 6+.
+            if (!TimeZoneInfo.TryFindSystemTimeZoneById(id, out var tz))
+            {
+                lines.Add($"{id}  (unknown time zone)");
+                continue;
+            }
+            var t = TimeZoneInfo.ConvertTimeFromUtc(utcNow, tz);
+            lines.Add($"{id}  {t:ddd hh:mm tt}");
+        }
+        return string.Join("\n", lines);
     }
 
     public void OnEnabled()  => _ctx?.Metrics.Subscribe(OnTick);

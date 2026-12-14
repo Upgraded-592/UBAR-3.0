@@ -174,6 +174,14 @@ public sealed class GeneralSettings
     public string WeatherUnits { get; set; } = "metric"; // "metric" or "imperial"
     public int WeatherRefreshInterval { get; set; } = 15; // minutes
     public bool WeatherShowForecast { get; set; } = true;
+
+    // Clock tooltip: extra time zones, as Windows ids ("India Standard Time") or IANA ids ("Asia/Kolkata").
+    public List<string> WorldClockZones { get; set; } = new() { "UTC" };
+
+    // Bambu printer module (LAN MQTT). The access code is NOT stored here: it lives in
+    // Windows Credential Manager under the generic target "UBAR:Bambu".
+    public string BambuPrinterIp { get; set; } = string.Empty;
+    public string BambuSerial { get; set; } = string.Empty;
 }
 
 /// <summary>
