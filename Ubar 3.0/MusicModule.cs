@@ -31,7 +31,8 @@ public sealed class MusicModule : IUbarModule
     private DispatcherQueueTimer? _progTimer;
     private DateTimeOffset _progAnchor;
     private TimeSpan _progDuration;
-    private MusicPlayerWindow? _musicFlyout;
+    // LyricsWebWindow (Upgraded Lyrics in WebView2), or MusicPlayerWindow when WebView2 is missing.
+    private Window? _musicFlyout;
     private DateTimeOffset _flyoutClosedAt;
     // Bumped on every refresh request; a refresh that finishes after a newer one started drops its result.
     private int _refreshVersion;
@@ -126,7 +127,9 @@ public sealed class MusicModule : IUbarModule
             {
                 if (_musicFlyout == null)
                 {
-                    _musicFlyout = new MusicPlayerWindow(_currentSession, panel);
+                    _musicFlyout = LyricsWebWindow.IsAvailable()
+                        ? new LyricsWebWindow(_currentSession, panel)
+                        : new MusicPlayerWindow(_currentSession, panel);
                     _musicFlyout.Closed += MusicFlyoutClosed;
                 }
                 _musicFlyout.Activate();
@@ -256,7 +259,7 @@ public sealed class MusicModule : IUbarModule
             UnsubscribeFromSession(_currentSession);
             _currentSession = newSession;
             SubscribeToSession(_currentSession);
-            _musicFlyout?.UpdateSession(_currentSession);
+            (_musicFlyout as IMusicFlyout)?.UpdateSession(_currentSession);
         }
 
         _ = RefreshAsync();

@@ -21,6 +21,15 @@ internal static class AudioDevices
         return dev.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out object o) == 0 ? o as IAudioEndpointVolume : null;
     }
 
+    /// <summary>Peak meter of the default output: what is playing right now, any app.</summary>
+    public static IAudioMeterInformation? GetMeter(Flow flow)
+    {
+        var dev = GetDefault(flow);
+        if (dev == null) return null;
+        var iid = typeof(IAudioMeterInformation).GUID;
+        return dev.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out object o) == 0 ? o as IAudioMeterInformation : null;
+    }
+
     public static string? GetDefaultId(Flow flow) =>
         GetDefault(flow) is { } d && d.GetId(out string id) == 0 ? id : null;
 
@@ -134,6 +143,12 @@ internal static class AudioDevices
         [PreserveSig] int SetPropertyValue();
         [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string deviceId, int role);
     }
+}
+
+[ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IAudioMeterInformation
+{
+    [PreserveSig] int GetPeakValue(out float peak); // 0..1, linear
 }
 
 [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

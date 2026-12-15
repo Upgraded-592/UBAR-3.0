@@ -1,0 +1,446 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.Web.WebView2.Core;
+using Windows.Media.Control;
+using Windows.Storage.Streams;
+
+namespace Ubar3;
+
+/// <summary>
+/// Music flyout that hosts the Upgraded Lyrics player (Lyrics\upgraded-lyrics.js, a Spicetify
+/// extension) in WebView2. Lyrics\ubar-shim.js stands in for the Spicetify APIs; this class feeds
+/// it from the Windows media session, runs its player commands, answers its "C# server" lyrics
+/// requests with UBAR's own LyricsProviderManager, and streams the output loudness for the beat pulse.
+/// </summary>
+public sealed class LyricsWebWindow : Window, IMusicFlyout
+{
+    private const string Origin = "https://ubar.lyrics";
+    private static readonly string ContentFolder = Path.Combine(AppContext.BaseDirectory, "Lyrics");
+
+    // Only these files are served; nothing else on disk is reachable from the page.
+    private static readonly (string Path, string File, string Type)[] StaticFiles =
+    {
+        ("/index.html", "index.html", "text/html; charset=utf-8"),
+        ("/ubar-shim.js", "ubar-shim.js", "text/javascript; charset=utf-8"),
+        ("/upgraded-lyrics.js", "upgraded-lyrics.js", "text/javascript; charset=utf-8"),
+    };
+
+    private readonly WebView2 _web = new();
+    private readonly LyricsProviderManager _lyrics = new();
+    private readonly CancellationTokenSource _closing = new();
+    private CoreWebView2Environment? _env;
+    private GlobalSystemMediaTransportControlsSession? _session;
+    private IAudioMeterInformation? _meter;
+    private DispatcherQueueTimer? _meterTimer;
+    private DispatcherQueueTimer? _metadataDebounce;
+    private bool _ready;
+    private bool _isClosed;
+    private bool _playing;
+    private int _pushVersion;
+    private float _meterCeiling = 0.05f;
+    private string? _coverKey;
+    private string _cover = "";
+
+    /// <summary>False when the WebView2 runtime or the player files are missing: use MusicPlayerWindow.</summary>
+    public static bool IsAvailable()
+    {
+        try
+        {
+            return File.Exists(Path.Combine(ContentFolder, "upgraded-lyrics.js")) &&
+                   !string.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString());
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[LyricsWeb] WebView2 unavailable: {ex.Message}");
+            return false;
+        }
+    }
+
+    public LyricsWebWindow(GlobalSystemMediaTransportControlsSession? session, FrameworkElement musicWidget)
+    {
+        // The player was designed full-screen: give it room, PlaceBelow shrinks it to the work area.
+        // 780 high: the player card (art, controls, Sync and Beat sliders) needs about 720.
+        MusicPlayerWindow.PlaceBelow(this, musicWidget, 1100, 780);
+        Title = "Upgraded Lyrics";
+        Content = new Grid { Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Black), Children = { _web } };
+
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState == WindowActivationState.Deactivated && !_isClosed)
+                Close();
+        };
+        Closed += OnClosed;
+
+        try { _meter = AudioDevices.GetMeter(AudioDevices.Flow.Render); }
+        catch (Exception ex) { Logger.Log($"[LyricsWeb] No output meter: {ex.Message}"); }
+
+        var queue = DispatcherQueue.GetForCurrentThread();
+        _metadataDebounce = queue.CreateTimer();
+        _metadataDebounce.Interval = TimeSpan.FromMilliseconds(250); // title and art can arrive as separate events
+        _metadataDebounce.IsRepeating = false;
+        _metadataDebounce.Tick += (_, _) => _ = PushStateAsync();
+
+        if (_meter != null)
+        {
+            _meterTimer = queue.CreateTimer();
+            _meterTimer.Interval = TimeSpan.FromMilliseconds(33);
+            _meterTimer.Tick += (_, _) => PushLoudness();
+        }
+
+        UpdateSession(session);
+        _ = InitAsync();
+    }
+
+    public void UpdateSession(GlobalSystemMediaTransportControlsSession? session)
+    {
+        if (ReferenceEquals(_session, session))
+            return;
+        if (_session != null)
+        {
+            _session.MediaPropertiesChanged -= OnMediaPropertiesChanged;
+            _session.TimelinePropertiesChanged -= OnTimelineChanged;
+            _session.PlaybackInfoChanged -= OnPlaybackChanged;
+        }
+        _session = session;
+        if (_session != null)
+        {
+            _session.MediaPropertiesChanged += OnMediaPropertiesChanged;
+            _session.TimelinePropertiesChanged += OnTimelineChanged;
+            _session.PlaybackInfoChanged += OnPlaybackChanged;
+        }
+        _ = PushStateAsync();
+    }
+
+    private void OnMediaPropertiesChanged(GlobalSystemMediaTransportControlsSession s, MediaPropertiesChangedEventArgs e)
+        => DispatcherQueue.TryEnqueue(() => { _metadataDebounce?.Stop(); _metadataDebounce?.Start(); });
+
+    private void OnTimelineChanged(GlobalSystemMediaTransportControlsSession s, TimelinePropertiesChangedEventArgs e)
+        => DispatcherQueue.TryEnqueue(() => _ = PushStateAsync());
+
+    private void OnPlaybackChanged(GlobalSystemMediaTransportControlsSession s, PlaybackInfoChangedEventArgs e)
+        => DispatcherQueue.TryEnqueue(() => _ = PushStateAsync());
+
+    private async Task InitAsync()
+    {
+        try
+        {
+            // Explicit data folder: the default (next to the exe) is not writable under Program Files.
+            string dataFolder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UBAR", "WebView2");
+            _env = await CoreWebView2Environment.CreateWithOptionsAsync(null, dataFolder, new CoreWebView2EnvironmentOptions());
+            await _web.EnsureCoreWebView2Async(_env);
+            if (_isClosed)
+                return;
+
+            var core = _web.CoreWebView2;
+#if !DEBUG
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+#endif
+            core.Settings.IsStatusBarEnabled = false;
+            core.AddWebResourceRequestedFilter($"{Origin}/*", CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += OnWebResourceRequested;
+            core.WebMessageReceived += OnWebMessageReceived;
+            // Links in the player (Unison song/curator pages) open in the browser, never in here.
+            core.NavigationStarting += (_, e) =>
+            {
+                if (e.Uri.StartsWith(Origin + "/", StringComparison.Ordinal))
+                    return;
+                e.Cancel = true;
+                OpenExternal(e.Uri);
+            };
+            core.NewWindowRequested += (_, e) =>
+            {
+                e.Handled = true;
+                OpenExternal(e.Uri);
+            };
+            core.Navigate($"{Origin}/index.html");
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[LyricsWeb] WebView2 start failed: {ex.Message}");
+            if (!_isClosed)
+                Close();
+        }
+    }
+
+    private static void OpenExternal(string uri)
+    {
+        if (Uri.TryCreate(uri, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps)
+            _ = Windows.System.Launcher.LaunchUriAsync(u);
+    }
+
+    // ---- page -> UBAR ---------------------------------------------------------------------
+
+    private void OnWebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        string cmd;
+        long ms = 0;
+        try
+        {
+            using var doc = JsonDocument.Parse(e.WebMessageAsJson);
+            cmd = doc.RootElement.GetProperty("cmd").GetString() ?? "";
+            if (doc.RootElement.TryGetProperty("ms", out var m) && m.TryGetInt64(out long v))
+                ms = v;
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[LyricsWeb] Bad page message: {ex.Message}");
+            return;
+        }
+
+        switch (cmd)
+        {
+            case "ready":
+                _ready = true;
+                _ = PushStateAsync();
+                break;
+            case "close":
+                if (!_isClosed)
+                    Close();
+                break;
+            case "toggle": RunSessionAction("toggle", s => s.TryTogglePlayPauseAsync().AsTask()); break;
+            case "next": RunSessionAction("next", s => s.TrySkipNextAsync().AsTask()); break;
+            case "prev": RunSessionAction("prev", s => s.TrySkipPreviousAsync().AsTask()); break;
+            case "seek":
+                RunSessionAction("seek", s => s.TryChangePlaybackPositionAsync(TimeSpan.FromMilliseconds(ms).Ticks).AsTask());
+                break;
+        }
+    }
+
+    private async void RunSessionAction(string name, Func<GlobalSystemMediaTransportControlsSession, Task<bool>> action)
+    {
+        var session = _session;
+        if (session == null)
+            return;
+        try
+        {
+            await action(session);
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[LyricsWeb] {name} failed: {ex.Message}");
+        }
+    }
+
+    // ---- UBAR -> page ---------------------------------------------------------------------
+
+    private async Task PushStateAsync()
+    {
+        if (!_ready || _isClosed)
+            return;
+        int version = ++_pushVersion;
+        var state = new JsonObject { ["type"] = "state", ["meter"] = _meter != null };
+        var session = _session;
+        try
+        {
+            if (session != null)
+            {
+                var props = await session.TryGetMediaPropertiesAsync();
+                var timeline = session.GetTimelineProperties();
+                _playing = session.GetPlaybackInfo().PlaybackStatus ==
+                    GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+
+                string title = props?.Title ?? "";
+                string artist = props?.Artist ?? "";
+                string album = props?.AlbumTitle ?? "";
+                string key = $"{title}\u001F{artist}\u001F{album}";
+                if (key != _coverKey && props != null)
+                {
+                    _cover = await ReadCoverAsync(props.Thumbnail);
+                    _coverKey = key;
+                }
+
+                state["id"] = TrackId(key);
+                state["title"] = title;
+                state["artist"] = artist;
+                state["album"] = album;
+                state["isPaused"] = !_playing;
+                state["durationMs"] = (long)timeline.EndTime.TotalMilliseconds;
+                state["positionMs"] = (long)timeline.Position.TotalMilliseconds;
+                state["updatedAt"] = timeline.LastUpdatedTime.ToUnixTimeMilliseconds();
+                state["cover"] = _cover;
+            }
+            else
+            {
+                _playing = false;
+                state["title"] = "";
+                state["isPaused"] = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            // The session can vanish mid-read while Windows switches tracks; the next event retries.
+            Logger.Log($"[LyricsWeb] State read failed: {ex.Message}");
+            return;
+        }
+
+        // A newer push started while this one awaited: let it win.
+        if (version != _pushVersion || _isClosed)
+            return;
+        _web.CoreWebView2?.PostWebMessageAsJson(state.ToJsonString());
+
+        if (_playing) _meterTimer?.Start();
+        else if (_meterTimer?.IsRunning == true)
+        {
+            _meterTimer.Stop();
+            _web.CoreWebView2?.PostWebMessageAsJson("{\"type\":\"loudness\",\"value\":0}");
+        }
+    }
+
+    // Stable 22-char id per track (the extension keys its caches and Unison lookup on it).
+    private static string TrackId(string key) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..22].ToLowerInvariant();
+
+    private static async Task<string> ReadCoverAsync(IRandomAccessStreamReference? thumbnail)
+    {
+        if (thumbnail == null)
+            return "";
+        try
+        {
+            using var stream = await thumbnail.OpenReadAsync();
+            if (stream.Size == 0 || stream.Size > 4 * 1024 * 1024)
+                return "";
+            var bytes = new byte[stream.Size];
+            using (var reader = new DataReader(stream))
+            {
+                await reader.LoadAsync((uint)stream.Size);
+                reader.ReadBytes(bytes);
+            }
+            string type = string.IsNullOrEmpty(stream.ContentType) ? "image/jpeg" : stream.ContentType;
+            return $"data:{type};base64,{Convert.ToBase64String(bytes)}";
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[LyricsWeb] Cover read failed: {ex.Message}");
+            return "";
+        }
+    }
+
+    private void PushLoudness()
+    {
+        if (_isClosed || _meter == null || _web.CoreWebView2 == null)
+            return;
+        if (_meter.GetPeakValue(out float peak) != 0)
+            return;
+        // Normalise against a slowly falling recent ceiling, so quiet tracks still pulse
+        // (same idea as the extension's floor/ceiling over Spotify's analysis).
+        _meterCeiling = Math.Max(peak, Math.Max(0.05f, _meterCeiling * 0.998f));
+        double value = Math.Clamp(peak / _meterCeiling, 0, 1);
+        _web.CoreWebView2.PostWebMessageAsJson(
+            $"{{\"type\":\"loudness\",\"value\":{value.ToString("0.###", CultureInfo.InvariantCulture)}}}");
+    }
+
+    // ---- page's requests: static files and the "C# server" ---------------------------------
+
+    private async void OnWebResourceRequested(CoreWebView2 sender, CoreWebView2WebResourceRequestedEventArgs e)
+    {
+        var deferral = e.GetDeferral();
+        try
+        {
+            var uri = new Uri(e.Request.Uri);
+            int status = 404;
+            string type = "text/plain; charset=utf-8";
+            byte[] body = "Not found"u8.ToArray();
+
+            foreach (var file in StaticFiles)
+            {
+                if (uri.AbsolutePath != file.Path)
+                    continue;
+                body = await File.ReadAllBytesAsync(Path.Combine(ContentFolder, file.File));
+                status = 200;
+                type = file.Type;
+            }
+
+            if (uri.AbsolutePath == "/lyrics")
+            {
+                (status, body) = await LyricsJsonAsync(uri);
+                type = "application/json; charset=utf-8";
+            }
+
+            if (_env != null && !_isClosed)
+                e.Response = _env.CreateWebResourceResponse(
+                    new MemoryStream(body).AsRandomAccessStream(), status, status == 200 ? "OK" : "Not Found",
+                    $"Content-Type: {type}\r\nCache-Control: no-store");
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[LyricsWeb] Request failed: {ex.Message}");
+        }
+        finally
+        {
+            deferral.Complete();
+        }
+    }
+
+    /// <summary>
+    /// Same contract as the Upgraded Lyrics C# LyricsServer's GET /lyrics, served in-process.
+    /// </summary>
+    private async Task<(int Status, byte[] Body)> LyricsJsonAsync(Uri uri)
+    {
+        var q = System.Web.HttpUtility.ParseQueryString(uri.Query);
+        string title = q["title"] ?? "";
+        string artist = q["artist"] ?? "";
+        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(artist))
+            return (404, "{\"error\":\"NOT_FOUND\"}"u8.ToArray());
+        double? duration = double.TryParse(q["duration"], NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? d : null;
+
+        LyricsCandidate? candidate;
+        try
+        {
+            candidate = await _lyrics.GetLyricsAsync(
+                title, artist, q["album"] ?? "", durationSeconds: duration, cancellationToken: _closing.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return (404, "{\"error\":\"CANCELLED\"}"u8.ToArray());
+        }
+        if (candidate?.IsUsable != true)
+            return (404, "{\"error\":\"NOT_FOUND\"}"u8.ToArray());
+
+        using var buffer = new MemoryStream();
+        using (var json = new Utf8JsonWriter(buffer))
+        {
+            json.WriteStartObject();
+            json.WriteString("provider", candidate.Provider);
+            json.WriteString("source", candidate.Source);
+            json.WriteString("syncType", candidate.SyncType);
+            json.WriteBoolean("isWordSynced", candidate.SyncLevel == LyricsSyncLevel.Word);
+            json.WriteBoolean("isUnsynchronized", candidate.SyncLevel == LyricsSyncLevel.Static);
+            json.WriteStartArray("words");
+            foreach (var w in candidate.Words)
+            {
+                json.WriteStartObject();
+                json.WriteString("text", w.Text);
+                json.WriteNumber("startTime", w.StartTime);
+                json.WriteNumber("endTime", w.EndTime);
+                json.WriteNumber("lineIndex", w.LineIndex);
+                json.WriteBoolean("isPartOfWord", w.IsPartOfWord);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return (200, buffer.ToArray());
+    }
+
+    private void OnClosed(object sender, WindowEventArgs args)
+    {
+        _isClosed = true;
+        _closing.Cancel();
+        _meterTimer?.Stop();
+        _metadataDebounce?.Stop();
+        UpdateSession(null);
+        _web.Close();
+    }
+}

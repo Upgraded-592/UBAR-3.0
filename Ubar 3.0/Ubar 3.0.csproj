@@ -28,6 +28,8 @@
     <Content Include="Assets\Square44x44Logo.targetsize-48_altform-lightunplated.png" />
     <Content Include="Assets\StoreLogo.png" />
     <Content Include="Assets\AppIcon.ico" />
+    <!-- Upgraded Lyrics player, hosted by LyricsWebWindow. -->
+    <Content Include="Lyrics\*.html;Lyrics\*.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Wide310x150Logo.scale-200.png" />
   </ItemGroup>
 

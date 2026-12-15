@@ -20,7 +20,13 @@ using static Microsoft.UI.Colors;
 
 namespace Ubar3;
 
-public sealed class MusicPlayerWindow : Window
+/// <summary>What MusicModule needs from whichever music flyout it opened.</summary>
+internal interface IMusicFlyout
+{
+    void UpdateSession(GlobalSystemMediaTransportControlsSession? session);
+}
+
+public sealed class MusicPlayerWindow : Window, IMusicFlyout
 {
     private Image? _albumArt;
     private TextBlock? _titleText;
@@ -70,34 +76,8 @@ public sealed class MusicPlayerWindow : Window
         _activeKaraokeBrush = new SolidColorBrush(LimeGreen);
         _inactiveKaraokeBrush = new SolidColorBrush(White);
 
-        // TransformToVisual gives DIPs relative to the bar's client area; AppWindow.Move/Resize
-        // take physical screen pixels. Scale by the bar's DPI and add the bar window's screen origin.
-        var point = _musicWidget.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
-        var xamlRoot = _musicWidget.XamlRoot;
-        double scale = xamlRoot?.RasterizationScale ?? 1.0;
-        var barOrigin = new Windows.Graphics.PointInt32(0, 0);
-        if (xamlRoot?.ContentIslandEnvironment is { } island)
-            barOrigin = AppWindow.GetFromWindowId(island.AppWindowId)?.Position ?? barOrigin;
-
-        int width = (int)Math.Round(650 * scale);
-        int height = (int)Math.Round(325 * scale);
-        int centerX = barOrigin.X + (int)((point.X + _musicWidget.ActualWidth / 2) * scale);
-        int top = barOrigin.Y + (int)((point.Y + _musicWidget.ActualHeight + 10) * scale);
-
-        var work = DisplayArea.GetFromPoint(new Windows.Graphics.PointInt32(centerX, top), DisplayAreaFallback.Nearest).WorkArea;
-        int x = Math.Max(work.X, Math.Min(centerX - width / 2, work.X + work.Width - width));
-
-        AppWindow.Move(new Windows.Graphics.PointInt32(x, top));
+        PlaceBelow(this, _musicWidget, 650, 325);
         Title = "Music Player";
-
-        var presenter = AppWindow.Presenter as OverlappedPresenter;
-        presenter?.IsAlwaysOnTop = true;
-        presenter?.SetBorderAndTitleBar(false, false);
-        presenter?.IsResizable = false;
-        presenter?.IsMaximizable = false;
-        presenter?.IsMinimizable = false;
-
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(width, height));
 
         Activated += MusicPlayerWindow_Activated;
         Closed += MusicPlayerWindow_Closed;
@@ -116,6 +96,41 @@ public sealed class MusicPlayerWindow : Window
             _progTimer.Tick += (_, _) => UpdateProgressDisplay();
             _progTimer.Start();
         }
+    }
+
+    /// <summary>
+    /// Borderless, always-on-top flyout centred under the bar widget, kept inside the work area.
+    /// Size is in DIPs.
+    /// </summary>
+    internal static void PlaceBelow(Window window, FrameworkElement widget, double widthDip, double heightDip)
+    {
+        // TransformToVisual gives DIPs relative to the bar's client area; AppWindow.Move/Resize
+        // take physical screen pixels. Scale by the bar's DPI and add the bar window's screen origin.
+        var point = widget.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+        var xamlRoot = widget.XamlRoot;
+        double scale = xamlRoot?.RasterizationScale ?? 1.0;
+        var barOrigin = new Windows.Graphics.PointInt32(0, 0);
+        if (xamlRoot?.ContentIslandEnvironment is { } island)
+            barOrigin = AppWindow.GetFromWindowId(island.AppWindowId)?.Position ?? barOrigin;
+
+        int centerX = barOrigin.X + (int)((point.X + widget.ActualWidth / 2) * scale);
+        int top = barOrigin.Y + (int)((point.Y + widget.ActualHeight + 10) * scale);
+
+        var work = DisplayArea.GetFromPoint(new Windows.Graphics.PointInt32(centerX, top), DisplayAreaFallback.Nearest).WorkArea;
+        int width = Math.Min((int)Math.Round(widthDip * scale), work.Width);
+        int height = Math.Min((int)Math.Round(heightDip * scale), work.Y + work.Height - top);
+        int x = Math.Max(work.X, Math.Min(centerX - width / 2, work.X + work.Width - width));
+
+        window.AppWindow.Move(new Windows.Graphics.PointInt32(x, top));
+
+        var presenter = window.AppWindow.Presenter as OverlappedPresenter;
+        presenter?.IsAlwaysOnTop = true;
+        presenter?.SetBorderAndTitleBar(false, false);
+        presenter?.IsResizable = false;
+        presenter?.IsMaximizable = false;
+        presenter?.IsMinimizable = false;
+
+        window.AppWindow.Resize(new Windows.Graphics.SizeInt32(width, height));
     }
 
     private void MusicPlayerWindow_Activated(object sender, WindowActivatedEventArgs args)
