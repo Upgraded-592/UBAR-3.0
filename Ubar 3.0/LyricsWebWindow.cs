@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -34,6 +37,22 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
         ("/ubar-shim.js", "ubar-shim.js", "text/javascript; charset=utf-8"),
         ("/upgraded-lyrics.js", "upgraded-lyrics.js", "text/javascript; charset=utf-8"),
     };
+
+    // /proxy: the player's CosmosAsync fallback for lyrics sites that send no CORS header.
+    // https only, these hosts only, no redirects (a redirect could leave the list), 4 MB cap.
+    private static readonly HashSet<string> ProxyHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "api.amll.dev", "api.betterlyrics.org", "unison.betterlyrics.org", "api.lrc.cx", "api.lyrics.ovh",
+        "api.spicylyrics.org", "lrclib.net", "c.y.qq.com", "u.y.qq.com", "y.qq.com",
+        "krcs.kugou.com", "lyrics.kugou.com", "mobileservice.kugou.com", "m.kuwo.cn", "www.kuwo.cn",
+    };
+    private const int ProxyMaxBytes = 4 * 1024 * 1024;
+    private static readonly HttpClient ProxyHttp = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        AutomaticDecompression = DecompressionMethods.All,
+    })
+    { Timeout = TimeSpan.FromSeconds(10) };
 
     private readonly WebView2 _web = new();
     private readonly LyricsProviderManager _lyrics = new();
@@ -367,10 +386,14 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
                 (status, body) = await LyricsJsonAsync(uri);
                 type = "application/json; charset=utf-8";
             }
+            else if (uri.AbsolutePath == "/proxy")
+            {
+                (status, body, type) = await ProxyAsync(uri);
+            }
 
             if (_env != null && !_isClosed)
                 e.Response = _env.CreateWebResourceResponse(
-                    new MemoryStream(body).AsRandomAccessStream(), status, status == 200 ? "OK" : "Not Found",
+                    new MemoryStream(body).AsRandomAccessStream(), status, status == 200 ? "OK" : "Error",
                     $"Content-Type: {type}\r\nCache-Control: no-store");
         }
         catch (Exception ex)
@@ -380,6 +403,51 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
         finally
         {
             deferral.Complete();
+        }
+    }
+
+    /// <summary>GET /proxy?url=&amp;referer=: fetches an allow-listed lyrics URL for the page (see ProxyHosts).</summary>
+    private async Task<(int Status, byte[] Body, string Type)> ProxyAsync(Uri uri)
+    {
+        const string text = "text/plain; charset=utf-8";
+        var q = System.Web.HttpUtility.ParseQueryString(uri.Query);
+        if (!Uri.TryCreate(q["url"], UriKind.Absolute, out var target) ||
+            target.Scheme != Uri.UriSchemeHttps || !ProxyHosts.Contains(target.Host))
+        {
+            return (403, "Host not allowed"u8.ToArray(), text);
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, target);
+        request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0");
+        if (Uri.TryCreate(q["referer"], UriKind.Absolute, out var referer) &&
+            referer.Scheme == Uri.UriSchemeHttps && ProxyHosts.Contains(referer.Host))
+        {
+            request.Headers.Referrer = referer; // QQ answers only with its own site as referer
+        }
+
+        try
+        {
+            using var response = await ProxyHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, _closing.Token);
+            if (response.Content.Headers.ContentLength > ProxyMaxBytes)
+                return (502, "Response too large"u8.ToArray(), text);
+
+            await using var stream = await response.Content.ReadAsStreamAsync(_closing.Token);
+            using var buffer = new MemoryStream();
+            var chunk = new byte[81920];
+            int read;
+            while ((read = await stream.ReadAsync(chunk, _closing.Token)) > 0)
+            {
+                if (buffer.Length + read > ProxyMaxBytes)
+                    return (502, "Response too large"u8.ToArray(), text);
+                buffer.Write(chunk, 0, read);
+            }
+            return ((int)response.StatusCode, buffer.ToArray(),
+                response.Content.Headers.ContentType?.ToString() ?? "application/octet-stream");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            Logger.Log($"[LyricsWeb] Proxy to {target.Host} failed: {ex.Message}");
+            return (502, "Upstream failed"u8.ToArray(), text);
         }
     }
 

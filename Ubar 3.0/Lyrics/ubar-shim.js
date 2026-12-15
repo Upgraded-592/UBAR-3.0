@@ -67,6 +67,19 @@
     ? { segments: [{ start: 0, loudness_max_time: 0, loudness_start: -60, loudness_max: 0 }] }
     : null);
 
+  // Provider sites that send no CORS header: the extension falls back to CosmosAsync (Spotify's
+  // network layer). UBAR proxies those requests instead: https, lyrics hosts only (LyricsWebWindow).
+  const CosmosAsync = {
+    async get(url, _body, headers) {
+      const q = new URLSearchParams({ url });
+      if (headers?.Referer) q.set("referer", headers.Referer);
+      const res = await fetch(`${location.origin}/proxy?${q}`);
+      if (!res.ok) throw new Error(`UBAR proxy ${res.status} for ${url}`);
+      const text = await res.text();
+      try { return JSON.parse(text); } catch { return text; }
+    },
+  };
+
   // The extension adds a Spotify playbar button that toggles its overlay; UBAR's window is the
   // overlay, so open it straight away.
   class Button {
@@ -80,6 +93,7 @@
     Queue: undefined, // Windows does not expose the queue: next-track preload stays off
     showNotification: (text) => console.log("[Upgraded Lyrics]", text),
     getAudioData,
+    CosmosAsync,
   };
 
   // Closing the overlay (its X or Esc) closes UBAR's window.

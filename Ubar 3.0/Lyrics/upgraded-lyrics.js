@@ -67,6 +67,7 @@
   let isOpen = false;
   let currentTrackUri = null;
   const lyricsCache = new Map();
+  const sourceResults = new Map(); // track uri -> lyrics from each source that found it
   const preloadPromises = new Map(); // uri -> in-flight fetchLyricsForTrack promise
   let currentLyrics = null; // { type: 'syllable' | 'line' | 'static', lines: [...] }
   let isLoading = false;
@@ -331,6 +332,7 @@
     const render = { effect: "render" };
 
     return section("Settings", "", [
+      section("Quick settings", "Timing, beat, source and the other settings you change most.", [], { custom: "quick" }),
       section("Appearance", "How lyrics, background and panels look.", [
         section("Lyrics", "Text and line styling.", [
           section("Text", "Font and spacing of every lyric line.", [
@@ -630,8 +632,16 @@
       section("Lyrics sources", "Where lyrics come from.", [
         section("Providers", "Turned-off sources are skipped. Better sync always wins.", [
           toggle("src_unison", "Unison (community)", true, { effect: "reload" }),
-          toggle("src_csharp", "Local server (QQ / Tencent and more)", true, { effect: "reload" }),
           toggle("src_spicy", "Spicy Lyrics", true, { effect: "reload" }),
+          toggle("src_qq", "QQ Music (word sync)", true, { effect: "reload" }),
+          toggle("src_kugou", "KuGou (word sync)", true, { effect: "reload" }),
+          toggle("src_kuwo", "Kuwo", true, { effect: "reload" }),
+          toggle("src_blttml", "Better Lyrics TTML", true, { effect: "reload" }),
+          toggle("src_blqq", "Better Lyrics QQ", true, { effect: "reload" }),
+          toggle("src_blkugou", "Better Lyrics KuGou", true, { effect: "reload" }),
+          toggle("src_amlllrclib", "AMLL LRCLIB mirror", true, { effect: "reload" }),
+          toggle("src_lrccx", "lrc.cx", true, { effect: "reload" }),
+          toggle("src_csharp", "Local server (only if you run it)", false, { effect: "reload", desc: "Every source it used is now built in." }),
           toggle("src_lrclib", "LRCLIB", true, { effect: "reload" }),
           toggle("src_ovh", "lyrics.ovh (unsynced)", true, { effect: "reload" }),
           section("Choosing", "Which result is shown.", [
@@ -978,8 +988,59 @@
     return page;
   }
 
+  // Settings worth reaching in one click: [id, where it lives in the full menu, clearer label out of context].
+  const QUICK_SETTINGS = [
+    ["timingOffset", "Sync"],
+    ["beatSensitivity", "Beat pulse", "Beat sensitivity"],
+    ["dotsPulseMax", "Beat pulse", "Beat pulse size"],
+    ["beatBg", "Background", "Background reacts to the beat"],
+    ["beatBgStrength", "Background", "Background beat strength"],
+    ["fontSize", "Text"],
+    ["bgVocals", "Background vocals"],
+    ["autoScroll", "Scrolling"],
+    ["reduceMotion", "Performance"],
+  ];
+
+  function buildQuickPage() {
+    const page = settingsEl("div", "ul-set-page");
+    const rows = settingsEl("div", "ul-set-group");
+    QUICK_SETTINGS.forEach(([id, crumb, label]) => {
+      const def = SETTING_DEFS[id];
+      rows.appendChild(buildSettingControl(label ? { ...def, label } : def, crumb));
+    });
+
+    // Source: every source that found lyrics for this song; picking one shows it now.
+    const sourceGroup = settingsEl("div", "ul-set-group");
+    const row = settingsEl("div", "ul-set-row");
+    const label = settingsEl("div", "ul-set-label", "Source");
+    const found = sourceResults.get(currentTrackUri) || [];
+    label.appendChild(settingsEl("div", "ul-set-desc", found.length
+      ? "Sources that found this song. Resets to the best one on the next song."
+      : "No lyrics loaded for this song yet."));
+    const ctl = settingsEl("div", "ul-set-ctl");
+    if (found.length) {
+      const sel = settingsEl("select", "ul-set-select");
+      sel.setAttribute("aria-label", "Source");
+      const syncLabel = { syllable: "word sync", line: "line sync", static: "not synced" };
+      found.forEach((l, i) => sel.appendChild(new Option(`${l.provider || "Lyrics"}, ${syncLabel[l.type] || l.type}`, String(i))));
+      sel.value = String(Math.max(0, found.indexOf(currentLyrics)));
+      sel.addEventListener("change", () => pickLyricsSource(found[Number(sel.value)]));
+      ctl.appendChild(sel);
+    }
+    row.append(label, ctl);
+    sourceGroup.appendChild(row);
+
+    const actions = settingsEl("div", "ul-set-actions");
+    const all = settingsEl("button", "ul-btn", "All settings");
+    all.addEventListener("click", settingsBack);
+    actions.appendChild(all);
+    page.append(sourceGroup, rows, actions);
+    return page;
+  }
+
   function buildSettingsPage(node) {
     if (node.custom === "backup") return buildBackupPage();
+    if (node.custom === "quick") return buildQuickPage();
     const page = settingsEl("div", "ul-set-page");
     if (node.desc) page.appendChild(settingsEl("p", "ul-set-intro", node.desc));
     // Consecutive rows of the same kind (settings or sub-sections) share one inset group.
@@ -2465,7 +2526,7 @@
   }
 
   function openSettingsModal() {
-    settingsStack = [SETTINGS_TREE];
+    settingsStack = [SETTINGS_TREE, SETTINGS_TREE.children[0]]; // opens on Quick settings; Back = full menu
     settingsSearchEl.value = "";
     showSettingsPage(0);
     modalEl.classList.add("open");
@@ -2892,18 +2953,11 @@ function parseTtmlTime(value) {
     const apiKey = getApiKey();
     if (!apiKey) return null;
 
-    const baseUrl = getApiBaseUrl();
-    const url = `${baseUrl}/lyrics/${encodeURIComponent(track.id)}`;
-
-    const response = await fetch(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-      },
+    // Straight to Spicy Lyrics; the local server never had a /v1/lyrics route.
+    const data = await directJson(`https://api.spicylyrics.org/v1/lyrics/${encodeURIComponent(track.id)}`, {
+      Authorization: `Bearer ${apiKey}`,
     });
-
-    if (!response.ok) return null;
-    const data = await response.json();
+    if (!data) return null;
     const normalized = normalizeLyricsResponse(data);
     if (!normalized) return null;
     return { ...normalized, provider: "SPICY LYRICS" };
@@ -2979,8 +3033,11 @@ function parseTtmlTime(value) {
     const data = await res.json();
     if (!Array.isArray(data?.words) || data.words.length === 0) return null;
 
-    const provider = (data.provider || data.source || "UBAR").toUpperCase();
+    return karaokeToLyrics(data, (data.provider || data.source || "UBAR").toUpperCase());
+  }
 
+  // Server-style KaraokeWord list -> { type, lines }. Times in seconds; words grouped by lineIndex.
+  function karaokeToLyrics(data, provider) {
     if (data.isUnsynchronized) {
       return {
         type: "static",
@@ -3005,14 +3062,31 @@ function parseTtmlTime(value) {
           singer: w.singer || 0,
         });
       }
+      // QQ/KuGou carry spaces inside the syllable text (" " tokens or "word "), not as
+      // isPartOfWord. Turn that into trimmed syllables + isPartOfWord so the renderer spaces them.
+      const spaceSyllables = (list) => {
+        if (!list.some((w) => /\s/.test(w.text))) return list;
+        const out = [];
+        for (const w of list) {
+          if (/^\s/.test(w.text) && out.length) out[out.length - 1].isPartOfWord = false;
+          if (!w.text.trim()) continue;
+          out.push({ ...w, text: w.text.trim(), isPartOfWord: !/\s$/.test(w.text) });
+        }
+        if (out.length) out[out.length - 1].isPartOfWord = false;
+        return out;
+      };
       const lines = [];
-      for (const { words, bgWords } of byLine.values()) {
-        if (!words.length) words.push(...bgWords.splice(0)); // backing-only line
+      for (const group of byLine.values()) {
+        if (!group.words.length) group.words.push(...group.bgWords.splice(0)); // backing-only line
+        const text = group.words.map((x) => x.text).join("").trim();
+        const words = spaceSyllables(group.words);
+        const bgWords = spaceSyllables(group.bgWords);
+        if (!words.length) continue;
         lines.push({
           startTimeMs: words[0].startTimeMs,
           endTimeMs: words[words.length - 1].endTimeMs,
           words,
-          text: words.map((x) => x.text).join(""),
+          text,
           singer: words[0].singer,
           bg: bgWords.length
             ? {
@@ -3127,14 +3201,446 @@ function parseTtmlTime(value) {
   }
   // ---- Chinese line removal (end) ----
 
+  // ---- direct sources (begin) ----
+  // The lookups the local C# LyricsServer used to do, run inside the extension.
+  // Most of these sites send no CORS header, so a plain fetch is blocked; then the
+  // request goes through Spicetify.CosmosAsync (Spotify's own network layer, no CORS).
+  async function directText(url, headers) {
+    try {
+      const res = await fetch(url, { headers }); // browsers drop forbidden ones like Referer
+      return res.ok ? await res.text() : null;
+    } catch (_) {
+      if (!Spicetify?.CosmosAsync?.get) return null;
+      const body = await Spicetify.CosmosAsync.get(url, undefined, headers);
+      return typeof body === "string" ? body : JSON.stringify(body);
+    }
+  }
+  async function directJson(url, headers) {
+    const text = await directText(url, headers);
+    try {
+      return text ? JSON.parse(text) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  const enc = encodeURIComponent;
+  const normKey = (s) => String(s || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const sameText = (a, b) => {
+    a = normKey(a);
+    b = normKey(b);
+    return !!a && !!b && (a === b || a.includes(b) || b.includes(a));
+  };
+  const base64Bytes = (s) => Uint8Array.from(atob(s.replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+  const utf8 = (bytes) => new TextDecoder().decode(bytes);
+
+  // zlib inflate. QQ pads the stream to 8 bytes; the padding makes the decoder throw at
+  // the very end, so keep whatever was inflated before that.
+  async function inflateText(bytes) {
+    const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
+    const parts = [];
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+      }
+    } catch (_) {
+      if (!parts.length) return null;
+    }
+    return utf8(new Uint8Array(await new Blob(parts).arrayBuffer()));
+  }
+
+  const lrcLyrics = (text, provider) => {
+    const lines = parseLrc(text);
+    return lines.length ? { type: "line", lines, provider } : null;
+  };
+  const plainLyrics = (text, provider) => {
+    const lines = String(text || "").split(/\r?\n/).map((t) => t.trim()).filter(Boolean).map((text) => ({ startTimeMs: null, text }));
+    return lines.length ? { type: "static", lines, provider } : null;
+  };
+  const lrclibItemLyrics = (item, provider) =>
+    lrcLyrics(item?.syncedLyrics || item?.synced_lyrics || "", provider) ||
+    plainLyrics(item?.plainLyrics || item?.plain_lyrics || "", provider);
+
+  // First lyrics-looking string in a JSON reply (lyrics / lyric / lrc / content / text / data / result).
+  function extractLyricsText(v) {
+    if (typeof v === "string") return v;
+    if (!v || typeof v !== "object" || Array.isArray(v)) return "";
+    const get = (name) => v[Object.keys(v).find((k) => k.toLowerCase() === name)];
+    for (const name of ["lyrics", "lyric", "lrc", "content", "text", "data"]) {
+      const x = get(name);
+      if (typeof x === "string") return x;
+      const nested = extractLyricsText(x);
+      if (nested.trim()) return nested;
+    }
+    return extractLyricsText(get("result"));
+  }
+
+  // "Pure music, please enjoy" style stand-ins for instrumentals.
+  const NO_WORDS_RE = /纯音乐|純音樂|请欣赏|請欣賞|没有填词|沒有填詞|无歌词|暫無歌詞|暂无歌词|^\W*instrumental\W*$|^\W*no lyrics\W*$/i;
+  function rejectPlaceholder(lyrics, track) {
+    if (!lyrics?.lines?.length) return null;
+    const textOf = (l) => (l.text ?? (l.words || []).map((w) => w.text).join("")).trim();
+    const lines = lyrics.lines.map(textOf).filter((t) => t && !isCreditLine(t, track) && !/^~+\s*end\s*~+$/i.test(t));
+    return lines.length >= 1 && lines.length <= 3 && NO_WORDS_RE.test(lines.join(" ")) ? null : lyrics;
+  }
+
+  // ---- AMLL LRCLIB mirror, lrc.cx, Better Lyrics ----
+  // (The server's AMLL /lyrics/search route answers 400 to every query, so it is left out.)
+  async function fetchAmllLrclib(track) {
+    let url = `https://api.amll.dev/v1/lrclib/search?track_name=${enc(track.title)}&artist_name=${enc(track.artists)}`;
+    if (track.durationSec) url += `&duration=${track.durationSec}`;
+    const root = await directJson(url);
+    for (const item of Array.isArray(root) ? root : [root]) {
+      const lyrics = lrclibItemLyrics(item, "AMLL LRCLIB");
+      if (lyrics) return rejectPlaceholder(lyrics, track);
+    }
+    return null;
+  }
+
+  async function fetchLrcCx(track) {
+    // The server's /api/v1/lyrics/advance route now 404s; /lyrics returns plain LRC text.
+    const text = await directText(`https://api.lrc.cx/lyrics?title=${enc(track.title)}&artist=${enc(track.artists)}`);
+    return rejectPlaceholder(lrcLyrics(text, "LRC.CX"), track);
+  }
+
+  async function fetchBetterLyricsTtml(track) {
+    // Title + artist only: extra album/duration params make it an uncached query, which needs an API key.
+    const text = await directText(`https://api.betterlyrics.org/ttml/getLyrics?s=${enc(track.title)}&a=${enc(track.artists)}`);
+    if (!text?.trim()) return null;
+    // The reply is TTML, sometimes wrapped in JSON.
+    let ttml = text;
+    if (/^\s*[{[]/.test(text)) {
+      try {
+        ttml = extractLyricsText(JSON.parse(text));
+      } catch (_) {}
+    }
+    const parsed = parseTtml(ttml, "richsync");
+    const lyrics = parsed?.lines?.length ? { ...parsed, provider: "BETTER LYRICS" } : lrcLyrics(ttml, "BETTER LYRICS");
+    return rejectPlaceholder(lyrics, track);
+  }
+
+  async function fetchBetterLyricsKugou(track) {
+    const root = await directJson(`https://api.betterlyrics.org/kugou/getLyrics?s=${enc(track.title)}&a=${enc(track.artists)}`);
+    return rejectPlaceholder(lrcLyrics(extractLyricsText(root), "BETTER LYRICS KUGOU"), track);
+  }
+
+  async function fetchBetterLyricsQq(track) {
+    const root = await directJson(`https://api.betterlyrics.org/qq/getLyrics?s=${enc(track.title)}&a=${enc(track.artists)}`);
+    const text = extractLyricsText(root);
+    const words = parseQrcWords(text);
+    const lyrics = words.length
+      ? karaokeToLyrics({ words, isWordSynced: true }, "BETTER LYRICS QQ")
+      : lrcLyrics(text, "BETTER LYRICS QQ");
+    return rejectPlaceholder(lyrics, track);
+  }
+
+  // ---- QQ Music ----
+  const QQ_HEADERS = { Referer: "https://y.qq.com/" };
+  const qqCall = (payload) => directJson(`https://u.y.qq.com/cgi-bin/musicu.fcg?data=${enc(JSON.stringify(payload))}`, QQ_HEADERS);
+  const qqArtists = (song) => (song.singer || []).map((s) => s.name).join(" ");
+
+  async function qqSearch(query) {
+    const root = await qqCall({
+      req_1: { module: "music.search.SearchCgiService", method: "DoSearchForQQMusicDesktop", param: { num_per_page: 8, page_num: 1, query, search_type: 0 } },
+    });
+    const list = root?.req_1?.data?.body?.song?.list;
+    if (list?.length) return list;
+    // The main search is sometimes throttled; the suggestion box still answers.
+    const box = await directJson(`https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=${enc(query)}&format=json`, QQ_HEADERS);
+    const mids = [...new Set((box?.data?.song?.itemlist || []).map((i) => i.mid).filter(Boolean))];
+    if (!mids.length) return [];
+    const details = await qqCall({
+      comm: { ct: "19", cv: "1859", uin: "0" },
+      req_1: { module: "music.trackInfo.UniformRuleCtrl", method: "CgiGetTrackInfo", param: { types: mids.map(() => 0), mids } },
+    });
+    return details?.req_1?.data?.tracks || [];
+  }
+
+  async function fetchQQ(track) {
+    for (const song of await qqSearch(`${track.artists} ${track.title}`)) {
+      if (!song.mid || normKey(song.name) !== normKey(track.title) || !sameText(qqArtists(song), track.artists)) continue;
+      const info = await qqCall({
+        comm: { ct: "19", cv: "1873", uin: "0" },
+        req: { module: "music.musichallSong.PlayLyricInfo", method: "GetPlayLyricInfo", param: { songMID: song.mid, qrc: 1, qrc_t: 0, trans: 1, roma: 1, crypt: 1 } },
+      });
+      const encrypted = info?.req?.data?.lyric || "";
+      if (encrypted) {
+        const qrc = encrypted.trimStart().startsWith("[") ? encrypted : await qrcDecrypt(encrypted);
+        const words = qrc ? parseQrcWords(qrc) : [];
+        if (words.length) return rejectPlaceholder(karaokeToLyrics({ words, isWordSynced: true }, "QQ MUSIC"), track);
+      }
+      const res = await directJson(`https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${enc(song.mid)}&format=json&nobase64=1`, QQ_HEADERS);
+      let lrc = res?.lyric || "";
+      if (lrc && !lrc.trimStart().startsWith("[")) {
+        try {
+          const decoded = utf8(base64Bytes(lrc));
+          if (decoded.includes("[")) lrc = decoded;
+        } catch (_) {}
+      }
+      const lyrics = lrcLyrics(lrc, "QQ MUSIC");
+      if (lyrics) return rejectPlaceholder(lyrics, track);
+    }
+    return null;
+  }
+
+  const htmlDecode = (s) =>
+    s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (m, e) => {
+      const named = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" }[e.toLowerCase()];
+      if (named) return named;
+      return String.fromCodePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+    });
+
+  // QRC: [lineStart,lineDur]word(start,dur)word(start,dur)... in ms, optionally inside LyricContent="...".
+  function parseQrcWords(raw) {
+    if (!raw) return [];
+    const m = /LyricContent="([\s\S]*?)"\s*\/>/i.exec(raw);
+    const content = m ? htmlDecode(m[1]) : raw;
+    const words = [];
+    let offset = 0;
+    let lineIndex = 0;
+    for (const source of content.split("\n")) {
+      const row = source.trim();
+      const off = /^\[offset:(-?\d+)]/i.exec(row);
+      if (off) {
+        offset = Number(off[1]);
+        continue;
+      }
+      const line = /^\[(\d+),(\d+)](.*)$/.exec(row);
+      if (!line) continue;
+      for (const t of line[3].matchAll(/(.*?)\((\d+),(\d+)\)/g)) {
+        const text = htmlDecode(t[1]);
+        const start = Math.max(0, Number(t[2]) + offset);
+        const dur = Number(t[3]);
+        const prev = words[words.length - 1];
+        // Zero-length tokens carry the spaces/commas; keep their text on the previous syllable.
+        if (text && dur <= 0 && prev?.lineIndex === lineIndex) prev.text += text;
+        else if (text && dur > 0) words.push({ text, startTime: start / 1000, endTime: (start + dur) / 1000, lineIndex });
+      }
+      lineIndex++;
+    }
+    return words.sort((a, b) => a.startTime - b.startTime);
+  }
+
+  // QQ's QRC files use triple DES with modified S-boxes (not standard DES), then zlib.
+  const QRC_KEY = new TextEncoder().encode("!@#)(*$%123ZXC!@!@#)(NHL");
+  const QRC_SHIFTS = [1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1];
+  const QRC_KEYC = [56, 48, 40, 32, 24, 16, 8, 0, 57, 49, 41, 33, 25, 17, 9, 1, 58, 50, 42, 34, 26, 18, 10, 2, 59, 51, 43, 35];
+  const QRC_KEYD = [62, 54, 46, 38, 30, 22, 14, 6, 61, 53, 45, 37, 29, 21, 13, 5, 60, 52, 44, 36, 28, 20, 12, 4, 27, 19, 11, 3];
+  const QRC_KEYCOMP = [
+    13, 16, 10, 23, 0, 4, 2, 27, 14, 5, 20, 9, 22, 18, 11, 3, 25, 7, 15, 6, 26, 19, 12, 1,
+    40, 51, 30, 36, 46, 54, 29, 39, 50, 44, 32, 47, 43, 48, 38, 55, 33, 52, 45, 41, 49, 35, 28, 31,
+  ];
+  const QRC_IPL = [57, 49, 41, 33, 25, 17, 9, 1, 59, 51, 43, 35, 27, 19, 11, 3, 61, 53, 45, 37, 29, 21, 13, 5, 63, 55, 47, 39, 31, 23, 15, 7];
+  const QRC_IPR = [56, 48, 40, 32, 24, 16, 8, 0, 58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4, 62, 54, 46, 38, 30, 22, 14, 6];
+  const QRC_PAIRS = [
+    [15, 0], [6, 1], [19, 2], [20, 3], [28, 4], [11, 5], [27, 6], [16, 7], [0, 8], [14, 9], [22, 10], [25, 11], [4, 12], [17, 13], [30, 14], [9, 15],
+    [1, 16], [7, 17], [23, 18], [13, 19], [31, 20], [26, 21], [2, 22], [8, 23], [18, 24], [12, 25], [29, 26], [5, 27], [21, 28], [10, 29], [3, 30], [24, 31],
+  ];
+  const QRC_INV = [3, 2, 1, 0, 7, 6, 5, 4];
+  const QRC_SBOX = [
+    [14,4,13,1,2,15,11,8,3,10,6,12,5,9,0,7,0,15,7,4,14,2,13,1,10,6,12,11,9,5,3,8,4,1,14,8,13,6,2,11,15,12,9,7,3,10,5,0,15,12,8,2,4,9,1,7,5,11,3,14,10,0,6,13],
+    [15,1,8,14,6,11,3,4,9,7,2,13,12,0,5,10,3,13,4,7,15,2,8,15,12,0,1,10,6,9,11,5,0,14,7,11,10,4,13,1,5,8,12,6,9,3,2,15,13,8,10,1,3,15,4,2,11,6,7,12,0,5,14,9],
+    [10,0,9,14,6,3,15,5,1,13,12,7,11,4,2,8,13,7,0,9,3,4,6,10,2,8,5,14,12,11,15,1,13,6,4,9,8,15,3,0,11,1,2,12,5,10,14,7,1,10,13,0,6,9,8,7,4,15,14,3,11,5,2,12],
+    [7,13,14,3,0,6,9,10,1,2,8,5,11,12,4,15,13,8,11,5,6,15,0,3,4,7,2,12,1,10,14,9,10,6,9,0,12,11,7,13,15,1,3,14,5,2,8,4,3,15,0,6,10,10,13,8,9,4,5,11,12,7,2,14],
+    [2,12,4,1,7,10,11,6,8,5,3,15,13,0,14,9,14,11,2,12,4,7,13,1,5,0,15,10,3,9,8,6,4,2,1,11,10,13,7,8,15,9,12,5,6,3,0,14,11,8,12,7,1,14,2,13,6,15,0,9,10,4,5,3],
+    [12,1,10,15,9,2,6,8,0,13,3,4,14,7,5,11,10,15,4,2,7,12,9,5,6,1,13,14,0,11,3,8,9,14,15,5,2,8,12,3,7,0,4,10,1,13,11,6,4,3,2,12,9,5,15,10,11,14,1,7,6,0,8,13],
+    [4,11,2,14,15,0,8,13,3,12,9,7,5,10,6,1,13,0,11,7,4,9,1,10,14,3,5,12,2,15,8,6,1,4,11,13,12,3,7,14,10,15,6,8,0,5,9,2,6,11,13,8,1,4,10,7,9,5,0,15,14,2,3,12],
+    [13,2,8,4,6,15,11,1,10,9,3,14,5,0,12,7,1,15,13,8,10,3,7,4,12,5,6,11,0,14,9,2,7,11,4,1,9,12,14,2,0,6,10,13,15,3,5,8,2,1,14,7,4,10,8,13,15,12,9,0,3,5,6,11],
+  ];
+  const bitNum = (b, bit, to) => ((b[((bit / 32) | 0) * 4 + 3 - (((bit % 32) / 8) | 0)] >> (7 - (bit % 8))) & 1) << to;
+  const bitR = (v, bit, to) => ((v >>> (31 - bit)) & 1) << to;
+  const bitL = (v, bit, to) => ((v << bit) & 0x80000000) >>> to;
+  const sboxBit = (v) => (v & 0x20) | ((v & 0x1f) >> 1) | ((v & 1) << 4);
+
+  function qrcSchedule(key, encrypt) {
+    const sched = Array.from({ length: 16 }, () => new Uint8Array(6));
+    let c = 0;
+    let d = 0;
+    for (let i = 0; i < 28; i++) {
+      c |= bitNum(key, QRC_KEYC[i], 31 - i);
+      d |= bitNum(key, QRC_KEYD[i], 31 - i);
+    }
+    for (let r = 0; r < 16; r++) {
+      const s = QRC_SHIFTS[r];
+      c = ((c << s) | (c >>> (28 - s))) & 0xfffffff0;
+      d = ((d << s) | (d >>> (28 - s))) & 0xfffffff0;
+      const t = encrypt ? r : 15 - r;
+      for (let j = 0; j < 24; j++) sched[t][j >> 3] |= bitR(c, QRC_KEYCOMP[j], 7 - (j & 7));
+      for (let j = 24; j < 48; j++) sched[t][j >> 3] |= bitR(d, QRC_KEYCOMP[j] - 27, 7 - (j & 7));
+    }
+    return sched;
+  }
+
+  function qrcF(st, k) {
+    const t1 = bitL(st, 31, 0) | ((st & 0xf0000000) >>> 1) | bitL(st, 4, 5) | bitL(st, 3, 6) | ((st & 0x0f000000) >>> 3) | bitL(st, 8, 11) |
+      bitL(st, 7, 12) | ((st & 0x00f00000) >>> 5) | bitL(st, 12, 17) | bitL(st, 11, 18) | ((st & 0x000f0000) >>> 7) | bitL(st, 16, 23);
+    const t2 = bitL(st, 15, 0) | ((st & 0x0000f000) << 15) | bitL(st, 20, 5) | bitL(st, 19, 6) | ((st & 0x00000f00) << 13) | bitL(st, 24, 11) |
+      bitL(st, 23, 12) | ((st & 0x000000f0) << 11) | bitL(st, 28, 17) | bitL(st, 27, 18) | ((st & 0x0000000f) << 9) | bitL(st, 0, 23);
+    const b = [(t1 >>> 24) ^ k[0], (t1 >>> 16) ^ k[1], (t1 >>> 8) ^ k[2], (t2 >>> 24) ^ k[3], (t2 >>> 16) ^ k[4], (t2 >>> 8) ^ k[5]].map((x) => x & 0xff);
+    const S = QRC_SBOX;
+    const boxed =
+      (S[0][sboxBit(b[0] >>> 2)] << 28) | (S[1][sboxBit(((b[0] & 3) << 4) | (b[1] >>> 4))] << 24) |
+      (S[2][sboxBit(((b[1] & 15) << 2) | (b[2] >>> 6))] << 20) | (S[3][sboxBit(b[2] & 63)] << 16) |
+      (S[4][sboxBit(b[3] >>> 2)] << 12) | (S[5][sboxBit(((b[3] & 3) << 4) | (b[4] >>> 4))] << 8) |
+      (S[6][sboxBit(((b[4] & 15) << 2) | (b[5] >>> 6))] << 4) | S[7][sboxBit(b[5] & 63)];
+    let out = 0;
+    for (const [from, to] of QRC_PAIRS) out |= bitL(boxed, from, to);
+    return out;
+  }
+
+  function qrcCrypt(input, key, encrypt) {
+    const keys = qrcSchedule(key, encrypt);
+    const out = new Uint8Array(input.length);
+    for (let o = 0; o < input.length; o += 8) {
+      const blk = input.subarray(o, o + 8);
+      let l = 0;
+      let r = 0;
+      for (let i = 0; i < 32; i++) {
+        l |= bitNum(blk, QRC_IPL[i], 31 - i);
+        r |= bitNum(blk, QRC_IPR[i], 31 - i);
+      }
+      for (let n = 0; n < 15; n++) {
+        const prev = r;
+        r = qrcF(r, keys[n]) ^ l;
+        l = prev;
+      }
+      l = qrcF(r, keys[15]) ^ l;
+      for (let k = 0; k < 8; k++) {
+        const base = 7 - k;
+        let v = 0;
+        for (let t = 0; t < 4; t++) {
+          v |= bitR(r, base + 8 * t, 7 - 2 * t);
+          v |= bitR(l, base + 8 * t, 6 - 2 * t);
+        }
+        out[o + QRC_INV[k]] = v;
+      }
+    }
+    return out;
+  }
+
+  async function qrcDecrypt(hex) {
+    const clean = hex.replace(/\s+/g, "");
+    if (!clean || clean.length % 16 || /[^0-9a-f]/i.test(clean)) return null;
+    let data = Uint8Array.from(clean.match(/../g), (h) => parseInt(h, 16));
+    data = qrcCrypt(data, QRC_KEY.subarray(16, 24), false);
+    data = qrcCrypt(data, QRC_KEY.subarray(8, 16), true);
+    data = qrcCrypt(data, QRC_KEY.subarray(0, 8), false);
+    return inflateText(data);
+  }
+
+  // ---- KuGou ----
+  const KRC_KEY = [0x40, 0x47, 0x61, 0x77, 0x5e, 0x32, 0x74, 0x47, 0x51, 0x36, 0x31, 0x2d, 0xce, 0xd2, 0x6e, 0x69];
+  async function krcDecode(encoded) {
+    const raw = base64Bytes(encoded);
+    if (raw.length <= 4) return null;
+    // 4-byte "krc1" header, then XOR-scrambled zlib data.
+    return inflateText(raw.subarray(4).map((b, i) => b ^ KRC_KEY[i % KRC_KEY.length]));
+  }
+
+  // KRC: [lineStart,lineDur]<offset,dur,0>word<offset,dur,0>word... (word offsets relative to the line).
+  function parseKrcWords(krc) {
+    const words = [];
+    let lineIndex = 0;
+    for (const raw of krc.split(/\r?\n|\r/)) {
+      const line = /^\[(\d+),(\d+)\](.*)$/.exec(raw.trim());
+      if (!line) continue;
+      const lineStart = Number(line[1]);
+      let added = false;
+      for (const m of line[3].matchAll(/<(\d+),(\d+)(?:,\d+)?>([^<]*)/g)) {
+        const start = lineStart + Number(m[1]);
+        const dur = Number(m[2]);
+        const prev = words[words.length - 1];
+        // Zero-length tokens carry the spaces/commas; keep their text on the previous syllable.
+        if (m[3] && dur <= 0 && added) prev.text += m[3];
+        if (!m[3] || dur <= 0) continue;
+        words.push({ text: m[3], startTime: start / 1000, endTime: (start + dur) / 1000, lineIndex });
+        added = true;
+      }
+      if (added) lineIndex++; // metadata rows have no timed words
+    }
+    return words.sort((a, b) => a.startTime - b.startTime);
+  }
+
+  async function fetchKugou(track) {
+    const keyword = `${track.artists} ${track.title}`;
+    const search = await directJson(`https://mobileservice.kugou.com/api/v3/search/song?format=json&keyword=${enc(keyword)}&page=1&pagesize=8`);
+    for (const song of search?.data?.info || []) {
+      if (!song.hash || !sameText(song.songname, track.title) || !sameText(song.singername, track.artists)) continue;
+      let duration = Number(song.duration) || 0;
+      if (duration <= 0 && track.durationSec) duration = track.durationSec;
+      if (track.durationSec && duration > 0 && Math.abs(duration - track.durationSec) > 15) continue; // a different recording
+      const found = await directJson(
+        `https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=${enc(keyword)}&duration=${duration * 1000}&hash=${enc(song.hash)}`
+      );
+      for (const c of found?.candidates || []) {
+        if (!c.id || !c.accesskey) continue;
+        const download = (fmt) =>
+          directJson(`https://lyrics.kugou.com/download?ver=1&client=pc&id=${enc(c.id)}&accesskey=${enc(c.accesskey)}&fmt=${fmt}&charset=utf8`);
+        const krc = (await download("krc"))?.content;
+        if (krc) {
+          const text = await krcDecode(krc).catch(() => null);
+          const words = text ? parseKrcWords(text) : [];
+          if (words.length) return rejectPlaceholder(karaokeToLyrics({ words, isWordSynced: true }, "KUGOU"), track);
+        }
+        const lrc = (await download("lrc"))?.content;
+        if (lrc) {
+          try {
+            const lyrics = lrcLyrics(utf8(base64Bytes(lrc)), "KUGOU");
+            if (lyrics) return rejectPlaceholder(lyrics, track);
+          } catch (_) {}
+        }
+      }
+    }
+    return null;
+  }
+
+  // ---- Kuwo ----
+  // shortcut: line sync only (the server's word-sync Kuwo endpoint returns binary, which
+  // CosmosAsync can't hand back intact); add it if a byte-safe request path turns up.
+  const KUWO_CUT = /伴奏|片段|现场|翻唱|铃声|DJ版|试听/;
+  const kuwoText = (s) => String(s || "").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").trim();
+  async function fetchKuwo(track) {
+    const q = new URLSearchParams({
+      vipver: "1", client: "kt", ft: "music", cluster: "0", strategy: "2012", encoding: "utf8", rformat: "json",
+      mobi: "1", issubtitle: "1", show_copyright_off: "1", pn: "0", rn: "8", all: `${track.artists} ${track.title}`,
+    });
+    const search = await directJson(`https://www.kuwo.cn/search/searchMusicBykeyWord?${q}`);
+    const songs = (search?.abslist || []).filter((s) => {
+      const title = kuwoText(s.SONGNAME || s.NAME);
+      return normKey(title) === normKey(track.title) && sameText(kuwoText(s.ARTIST), track.artists) && !(KUWO_CUT.test(title) && !KUWO_CUT.test(track.title));
+    });
+    for (const song of songs.slice(0, 3)) {
+      const id = String(song.MUSICRID || song.DC_TARGETID || "").replace(/^MUSIC_/i, "");
+      if (!id) continue;
+      const data = await directJson(`https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${enc(id)}&httpsStatus=1`);
+      const lines = (data?.data?.lrclist || [])
+        .map((l) => ({ startTimeMs: Math.round(Number(l.time) * 1000), text: kuwoText(l.lineLyric) }))
+        .filter((l) => l.text && Number.isFinite(l.startTimeMs) && !/歌词翻译由.{0,24}提供/.test(l.text));
+      if (lines.length) return rejectPlaceholder({ type: "line", lines, provider: "KUWO" }, track);
+    }
+    return null;
+  }
+  // ---- direct sources (end) ----
+
+
   async function fetchLyricsForTrack(track, onUpdate) {
     const rank = { syllable: 3, line: 2, static: 1 };
-    // Tie order for equal sync types: Unison (community lyrics), local C#
-    // LyricsServer, Spicy Lyrics, then the browser-direct public sources.
+    // Tie order for equal sync types: Unison (community lyrics), Spicy Lyrics,
+    // the Chinese word-sync services, then the line-sync mirrors.
     const providers = [
       ["unison", fetchUnisonLyrics],
-      ["csharp", fetchCSharpServer],
       ["spicy", fetchSpicyLyrics],
+      ["qq", fetchQQ],
+      ["kugou", fetchKugou],
+      ["kuwo", fetchKuwo],
+      ["blttml", fetchBetterLyricsTtml],
+      ["blqq", fetchBetterLyricsQq],
+      ["blkugou", fetchBetterLyricsKugou],
+      ["amlllrclib", fetchAmllLrclib],
+      ["lrccx", fetchLrcCx],
+      ["csharp", fetchCSharpServer],
       ["lrclib", fetchLrclib],
       ["ovh", fetchLyricsOvh],
     ].filter(([id]) => S(`src_${id}`)).map(([, fetchProvider]) => fetchProvider);
@@ -3143,6 +3649,9 @@ function parseTtmlTime(value) {
 
     let best = null;
     let bestScore = -Infinity;
+    const found = []; // every source's usable result, for the Source picker in Quick settings
+    sourceResults.set(track.uri, found);
+    if (sourceResults.size > 4) sourceResults.delete(sourceResults.keys().next().value); // oldest songs
     const limitMs = S("providerTimeoutSec") * 1000; // 0 = wait as long as it takes
     const fetchWithLimit = (fetchProvider) => (limitMs
       ? Promise.race([fetchProvider(track), new Promise((resolve) => setTimeout(() => resolve(null), limitMs))])
@@ -3153,6 +3662,7 @@ function parseTtmlTime(value) {
       const cleaned = S("stripCredits") ? stripCredits(raw, track) : raw;
       const lyrics = S("removeChinese") ? removeChineseLines(cleaned) : cleaned;
       if (!lyrics?.lines?.length) return;
+      found.push(lyrics);
       const s = score(lyrics, order);
       if (s <= bestScore) return;
       best = lyrics;
@@ -3659,6 +4169,18 @@ function parseTtmlTime(value) {
       isLoading = false;
       renderLyrics();
     }
+  }
+
+  // Quick settings › Source: show another source's lyrics for this song.
+  function pickLyricsSource(lyrics) {
+    if (!lyrics || lyrics === currentLyrics) return;
+    lyricsRequestId++; // a slower source arriving later must not swap it back
+    resetWordAnimations(); // stop the old source's animations
+    currentLyrics = lyrics;
+    isLoading = false;
+    lastError = null;
+    resetWordAnimations(); // clear state left from an earlier showing of this source
+    renderLyrics();
   }
 
   // ============================================================================
