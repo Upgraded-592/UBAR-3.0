@@ -21,11 +21,15 @@ public static class SettingsStore
     private const string LauncherAppsFileName = "launcher_apps.json";
     private const string GeneralSettingsFileName = "general_settings.json";
 
+    private static readonly Lazy<string> s_statePath = new(ResolveStatePath);
+
     /// <summary>
     /// Gets the LocalState folder path for the packaged app.
-    /// Falls back to temp path if running unpackaged.
+    /// Unpackaged: %LOCALAPPDATA%\UBAR.
     /// </summary>
-    public static string GetLocalStatePath()
+    public static string GetLocalStatePath() => s_statePath.Value;
+
+    private static string ResolveStatePath()
     {
         try
         {
@@ -33,7 +37,34 @@ public static class SettingsStore
         }
         catch
         {
-            return Path.Combine(Path.GetTempPath(), "UBAR");
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UBAR");
+            CopySettingsFromTemp(dir);
+            return dir;
+        }
+    }
+
+    /// <summary>
+    /// Older builds kept settings in %TEMP%\UBAR, which Disk Cleanup and Storage Sense can empty.
+    /// Copies them once (copy, not move: the old files stay as a backup); never overwrites.
+    /// </summary>
+    private static void CopySettingsFromTemp(string dir)
+    {
+        try
+        {
+            string old = Path.Combine(Path.GetTempPath(), "UBAR");
+            Directory.CreateDirectory(dir);
+            foreach (string name in new[] { GeneralSettingsFileName, ModuleLayoutFileName, LauncherAppsFileName })
+            {
+                string src = Path.Combine(old, name);
+                string dst = Path.Combine(dir, name);
+                if (File.Exists(src) && !File.Exists(dst))
+                    File.Copy(src, dst);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: defaults are used for anything that could not be copied.
         }
     }
 
