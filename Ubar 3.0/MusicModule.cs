@@ -92,14 +92,13 @@ public sealed class MusicModule : IUbarModule
         };
 
 
-        var albumContainer = new Border
+        var albumContainer = UiTokens.Round(new Border
         {
             Width = 40,
             Height = 40,
-            CornerRadius = new CornerRadius(5),
             Child = _albumArt,
             Margin = new Thickness(0, 0, 10, 0),
-        };
+        }, 5);
         var textPanel = new StackPanel
         {
             Orientation = Orientation.Vertical,

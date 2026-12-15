@@ -47,7 +47,10 @@ public partial class App : Application
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
         Logger.Log("[App] OnLaunched ENTER");
-        
+
+        // 0. Appearance tokens first: modules read them while building their views.
+        UiTokens.Initialize();
+
         // 1. Create shared metrics service
         Metrics = new HardwareMonitoringService();
 

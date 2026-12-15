@@ -34,37 +34,34 @@ public sealed class WeatherModule : IUbarModule
         _uiDispatcher = DispatcherQueue.GetForCurrentThread();
         _settings = SettingsStore.LoadGeneralSettings();
 
-        var backgroundBrush = new SolidColorBrush(Color.FromArgb(255, 32, 32, 32));
-        var textBrush = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
+        var backgroundBrush = UiTokens.CardBackground;
+        var textBrush = UiTokens.CardForeground;
 
-        _host = new Border
+        _host = UiTokens.Round(new Border
         {
             Background = backgroundBrush,
-            CornerRadius = new CornerRadius(12),
             Padding = new Thickness(10, 6, 10, 6),
             VerticalAlignment = VerticalAlignment.Center,
-        };
+        }, 12);
 
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
 
-        _icon = new FontIcon
+        _icon = UiTokens.Icon(new FontIcon
         {
             Glyph = "\u2600", // ☀ default sunny
             FontFamily = new FontFamily("Segoe UI Symbol"), // monochrome, consistent with the temp modules
-            FontSize = 15,
             Foreground = textBrush,
             VerticalAlignment = VerticalAlignment.Center,
-        };
+        }, 3);
         panel.Children.Add(_icon);
 
-        _tempText = new TextBlock
+        _tempText = UiTokens.Text(new TextBlock
         {
             Text = "--°",
-            FontSize = 12,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = textBrush,
             VerticalAlignment = VerticalAlignment.Center,
-        };
+        });
         panel.Children.Add(_tempText);
 
         _host.Child = panel;

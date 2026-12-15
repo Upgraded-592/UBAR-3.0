@@ -19,35 +19,26 @@ public sealed class ClockModule : IUbarModule
     public FrameworkElement Initialize(ModuleContext ctx)
     {
         _ctx = ctx;
-
-        Brush accent;
-        try { accent = (Brush)Microsoft.UI.Xaml.Application.Current.Resources["AccentFillColorDefaultBrush"]; }
-        catch { accent = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 120, 212)); }
-
-        var host = new StackPanel
+        var host = UiTokens.Round(new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 8,
             Padding = new Thickness(12, 6, 12, 6),
             Background = (Brush)Microsoft.UI.Xaml.Application.Current.Resources["SystemControlBackgroundChromeMediumBrush"],
-            CornerRadius = new CornerRadius(16),
             VerticalAlignment = VerticalAlignment.Center,
-        };
-        host.Children.Add(new FontIcon
+        }, 16);
+        host.Children.Add(UiTokens.Bind(UiTokens.Icon(new FontIcon
         {
             Glyph = "\uE917",
             FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 14,
-            Foreground = accent,
             VerticalAlignment = VerticalAlignment.Center,
-        });
-        _text = new TextBlock
+        }, 2), x => x.Foreground = UiTokens.AccentBrush));
+        _text = UiTokens.Text(new TextBlock
         {
             Text = DateTime.Now.ToString("hh:mm:ss tt"),
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            FontSize = 14,
             VerticalAlignment = VerticalAlignment.Center,
-        };
+        }, 2);
         host.Children.Add(_text);
 
         // World clocks: built when the tooltip opens, so the times are current.

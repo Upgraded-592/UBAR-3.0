@@ -22,6 +22,7 @@ public sealed partial class MainWindow : Window
         RootFrame.Navigate(typeof(MainPage));
 
         _appBar = new AppBarManager(this);
+        UiTokens.Changed += () => _appBar?.UpdatePosition(); // bar height is a token: re-reserve the strip
         Activated += OnFirstActivated;
         Closed += OnClosed;
         

@@ -51,19 +51,54 @@ public static class SettingsStore
     // General Settings
     // ============================================================
 
+    /// <summary>Full path of general_settings.json (UBAR watches it to apply edits live).</summary>
+    public static string GeneralSettingsPath => GetFilePath(GeneralSettingsFileName);
+
+    /// <summary>Loads settings; on a missing, locked or invalid file returns defaults (an invalid file is backed up first).</summary>
     public static GeneralSettings LoadGeneralSettings()
     {
+        if (TryLoadGeneralSettings(out var settings, out bool invalid)) return settings;
+        if (invalid)
+        {
+            // Keep the broken file so a later save cannot destroy the user's edits.
+            string path = GeneralSettingsPath;
+            try { File.Copy(path, path + $".corrupt-{DateTime.Now:yyyyMMdd-HHmmss}", overwrite: true); } catch { }
+        }
+        return settings;
+    }
+
+    /// <summary>
+    /// False when the file is locked or not valid JSON (<paramref name="invalid"/> tells which), so a live
+    /// reload can keep the last good settings instead of jumping to defaults mid-edit. A missing file is valid (defaults).
+    /// </summary>
+    public static bool TryLoadGeneralSettings(out GeneralSettings settings, out bool invalid)
+    {
+        settings = new GeneralSettings();
+        invalid = false;
+        string path = GeneralSettingsPath;
+        string json;
         try
         {
-            string path = GetFilePath(GeneralSettingsFileName);
-            if (!File.Exists(path)) return new GeneralSettings();
-
-            string json = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<GeneralSettings>(json, s_jsonOpts) ?? new GeneralSettings();
+            if (!File.Exists(path)) return true;
+            json = File.ReadAllText(path);
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new GeneralSettings();
+            return false; // locked mid-write by an editor
+        }
+
+        try
+        {
+            settings = JsonSerializer.Deserialize<GeneralSettings>(json, s_jsonOpts) ?? new GeneralSettings();
+            settings.Appearance ??= new AppearanceSettings();
+            settings.Appearance.Normalize();
+            return true;
+        }
+        catch (JsonException)
+        {
+            settings = new GeneralSettings();
+            invalid = true;
+            return false;
         }
     }
 
@@ -71,9 +106,10 @@ public static class SettingsStore
     {
         try
         {
-            string path = GetFilePath(GeneralSettingsFileName);
-            string json = JsonSerializer.Serialize(settings, s_jsonOpts);
-            File.WriteAllText(path, json);
+            string path = GeneralSettingsPath;
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(settings, s_jsonOpts));
+            File.Move(tmp, path, overwrite: true); // atomic: a crash never leaves half a file
         }
         catch
         {
@@ -182,6 +218,66 @@ public sealed class GeneralSettings
     // Windows Credential Manager under the generic target "UBAR:Bambu".
     public string BambuPrinterIp { get; set; } = string.Empty;
     public string BambuSerial { get; set; } = string.Empty;
+
+    // Look of the bar. Defaults reproduce the original hardcoded values exactly.
+    public AppearanceSettings Appearance { get; set; } = new();
+}
+
+/// <summary>
+/// Appearance tokens for the bar and its modules. Sizes are relative so one
+/// knob scales every module the way the original design did.
+/// </summary>
+public sealed class AppearanceSettings
+{
+    // Base text size; icons keep their original offsets above it (13, 14, 15, 16 at 12).
+    public double TextSize { get; set; } = 12;
+    // Empty = system UI font. Icon fonts never change.
+    public string FontFamily { get; set; } = string.Empty;
+    // Multiplies every corner radius (1 = original, 0 = square).
+    public double Roundness { get; set; } = 1;
+    public double IconOpacity { get; set; } = 0.8;
+
+    // #AARRGGBB or #RRGGBB. Empty accent = Windows accent colour.
+    public string AccentColor { get; set; } = string.Empty;
+    public string CardBackground { get; set; } = "#FF202020";
+    public string CardForeground { get; set; } = "#FFFFFFFF";
+    public string BarBackground { get; set; } = "#00000000";
+    public bool ShowBarBorder { get; set; } = true;
+
+    public double BarPaddingX { get; set; } = 20;
+    public double ZoneSpacing { get; set; } = 16;
+    public double CenterSpacing { get; set; } = 8;
+
+    /// <summary>Clamps out-of-range numbers and resets unparsable colours, so a bad edit never breaks the bar.</summary>
+    public void Normalize()
+    {
+        var d = new AppearanceSettings();
+        TextSize = Clamp(TextSize, 8, 32, d.TextSize);
+        Roundness = Clamp(Roundness, 0, 4, d.Roundness);
+        IconOpacity = Clamp(IconOpacity, 0.1, 1, d.IconOpacity);
+        BarPaddingX = Clamp(BarPaddingX, 0, 200, d.BarPaddingX);
+        ZoneSpacing = Clamp(ZoneSpacing, 0, 100, d.ZoneSpacing);
+        CenterSpacing = Clamp(CenterSpacing, 0, 100, d.CenterSpacing);
+        FontFamily = (FontFamily ?? string.Empty).Trim();
+        AccentColor = string.IsNullOrWhiteSpace(AccentColor) ? string.Empty : (TryParseColor(AccentColor, out _) ? AccentColor.Trim() : string.Empty);
+        CardBackground = TryParseColor(CardBackground, out _) ? CardBackground.Trim() : d.CardBackground;
+        CardForeground = TryParseColor(CardForeground, out _) ? CardForeground.Trim() : d.CardForeground;
+        BarBackground = TryParseColor(BarBackground, out _) ? BarBackground.Trim() : d.BarBackground;
+    }
+
+    private static double Clamp(double v, double min, double max, double fallback) =>
+        double.IsFinite(v) ? Math.Clamp(v, min, max) : fallback;
+
+    /// <summary>Parses #RRGGBB or #AARRGGBB into (a, r, g, b).</summary>
+    public static bool TryParseColor(string? text, out (byte A, byte R, byte G, byte B) argb)
+    {
+        argb = default;
+        string s = (text ?? string.Empty).Trim().TrimStart('#');
+        if (s.Length == 6) s = "FF" + s;
+        if (s.Length != 8 || !uint.TryParse(s, System.Globalization.NumberStyles.HexNumber, null, out uint v)) return false;
+        argb = ((byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v);
+        return true;
+    }
 }
 
 /// <summary>

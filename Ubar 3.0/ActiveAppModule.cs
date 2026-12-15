@@ -41,13 +41,12 @@ public sealed class ActiveAppModule : IUbarModule
     {
         _ui = DispatcherQueue.GetForCurrentThread();
 
-        _host = new Border
+        _host = UiTokens.Round(new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(255, 32, 32, 32)),
-            CornerRadius = new CornerRadius(12),
+            Background = UiTokens.CardBackground,
             Padding = new Thickness(10, 6, 10, 6),
             VerticalAlignment = VerticalAlignment.Center,
-        };
+        }, 12);
 
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
 
@@ -59,15 +58,14 @@ public sealed class ActiveAppModule : IUbarModule
         };
         panel.Children.Add(_icon);
 
-        _name = new TextBlock
+        _name = UiTokens.Text(new TextBlock
         {
             Text = "—",
-            FontSize = 12,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             MaxWidth = 140,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
-        };
+        });
         panel.Children.Add(_name);
 
         _host.Child = panel;

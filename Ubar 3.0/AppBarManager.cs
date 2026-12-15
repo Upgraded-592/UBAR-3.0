@@ -70,13 +70,11 @@ internal sealed class AppBarManager : IDisposable
         Logger.Log("AppBarManager.Unregister() finished.");
     }
 
-    private const int BarHeightDip = 60;
-
     private int GetBarHeightPx()
     {
         uint dpi = Win32Interop.GetDpiForWindow(_hwnd);
         if (dpi == 0) dpi = 96;
-        return (int)(BarHeightDip * dpi / 96);
+        return (int)(UiTokens.BarHeight * dpi / 96);
     }
 
     public void UpdatePosition()

@@ -29,25 +29,18 @@ public sealed class LauncherModule : IUbarModule
 
         // 1. Branding
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        Brush accentBrush;
-        try { accentBrush = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"]; }
-        catch { accentBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 120, 212)); }
-
-        brand.Children.Add(new FontIcon
+        brand.Children.Add(UiTokens.Bind(UiTokens.Icon(new FontIcon
         {
             Glyph = "\uE704",
             FontFamily = new FontFamily("Segoe Fluent Icons"),
-            Foreground = accentBrush,
-            FontSize = 16,
-        });
-        brand.Children.Add(new TextBlock
+        }, 4), x => x.Foreground = UiTokens.AccentBrush));
+        brand.Children.Add(UiTokens.Text(new TextBlock
         {
             Text = "UBAR 3.0",
             FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            FontSize = 14,
             CharacterSpacing = 60,
             VerticalAlignment = VerticalAlignment.Center,
-        });
+        }, 2));
         host.Children.Add(brand);
 
         // 2. Divider
@@ -86,13 +79,12 @@ public sealed class LauncherModule : IUbarModule
 
     private Button MakeLauncherButton(LauncherApp app, RoutedEventHandler click)
     {
-        var btn = new Button
+        var btn = UiTokens.Round(new Button
         {
             Background = null,
             BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(4),
             Padding = new Thickness(6),
-        };
+        }, 4);
 
         if (!string.IsNullOrWhiteSpace(app.ImagePath))
         {
@@ -136,12 +128,11 @@ public sealed class LauncherModule : IUbarModule
 
     private static FontIcon CreateFontIcon(string glyph)
     {
-        return new FontIcon
+        return UiTokens.Icon(new FontIcon
         {
             Glyph = glyph,
             FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 15,
-        };
+        }, 3);
     }
 
     private static string ResolveImagePath(string imagePath)

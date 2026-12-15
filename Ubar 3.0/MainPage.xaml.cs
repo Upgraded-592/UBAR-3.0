@@ -31,6 +31,9 @@ public sealed partial class MainPage : Page
 
         LoadLauncherApps();
 
+        ApplyBarAppearance();
+        UiTokens.Changed += ApplyBarAppearance;
+
         Loaded += (_, _) =>
         {
             try
@@ -52,6 +55,25 @@ public sealed partial class MainPage : Page
         _fullscreenTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _fullscreenTimer.Tick += (s, e) => CheckFullscreenAndToggleBar();
         _fullscreenTimer.Start();
+    }
+
+    // Bar-level appearance tokens (the XAML values are only the initial look); re-run on every settings change.
+    private void ApplyBarAppearance()
+    {
+        var a = UiTokens.Current;
+        RootBar.Height = UiTokens.BarHeight;
+        RootBar.Padding = new Thickness(a.BarPaddingX, 0, a.BarPaddingX, 0);
+        RootBar.Background = UiTokens.BarBackground;
+        RootBar.BorderThickness = new Thickness(0, 0, 0, a.ShowBarBorder ? 1 : 0);
+        LeftSlot.Spacing = a.ZoneSpacing;
+        RightSlot.Spacing = a.ZoneSpacing;
+        CenterSlot.Spacing = a.CenterSpacing;
+        RequestedTheme = UiTokens.General.Theme switch
+        {
+            "Light" => ElementTheme.Light,
+            "Dark" => ElementTheme.Dark,
+            _ => ElementTheme.Default,
+        };
     }
 
     private void BuildModules()
@@ -580,7 +602,7 @@ var panel = new StackPanel { Spacing = 12, Width = 1500, Margin = new Thickness(
         RebuildModules();
         modulesPanel.Children.Add(modulesList);
 
-        var resetModulesBtn = new Button { Content = "Reset Layout to Default", Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 17, 35)) };
+        var resetModulesBtn = new Button { Content = "Reset Layout to Default", Foreground = new SolidColorBrush(UiTokens.DangerColor) };
         resetModulesBtn.Click += (s, e) =>
         {
             App.Modules.ReorderCommit();
@@ -597,7 +619,7 @@ var panel = new StackPanel { Spacing = 12, Width = 1500, Margin = new Thickness(
         var buttonPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Margin = new Thickness(0, 12, 0, 0) };
         var saveBtn = new Button { Content = "Save", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         var cancelBtn = new Button { Content = "Cancel" };
-        var deleteAllBtn = new Button { Content = "Delete All", Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 17, 35)) };
+        var deleteAllBtn = new Button { Content = "Delete All", Foreground = new SolidColorBrush(UiTokens.DangerColor) };
         buttonPanel.Children.Add(deleteAllBtn);
         buttonPanel.Children.Add(saveBtn);
         buttonPanel.Children.Add(cancelBtn);

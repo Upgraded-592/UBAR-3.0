@@ -30,14 +30,15 @@ public sealed class ExitModule : IUbarModule
         {
             Background = null,
             BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(12),
             Padding = new Thickness(6),
             Height = 24, Width = 24,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
-            Content = new FontIcon { Glyph = "\uE7E8", FontFamily = new FontFamily("Segoe Fluent Icons"), FontSize = 12 },
+            Content = UiTokens.Icon(new FontIcon { Glyph = "", FontFamily = new FontFamily("Segoe Fluent Icons") }, 0),
         };
-        btn.PointerEntered += (s, e) => btn.Foreground = new SolidColorBrush(Color.FromArgb(255, 255, 77, 77));
+        UiTokens.Round(btn, 12);
+        UiTokens.Bind(btn, x => x.Width = x.Height = Math.Ceiling(24 * UiTokens.Current.TextSize / 12)); // 24 px box at size 12, grows with the icon
+        btn.PointerEntered += (s, e) => btn.Foreground = new SolidColorBrush(UiTokens.ExitHoverColor);
         btn.PointerExited  += (s, e) => btn.ClearValue(Button.ForegroundProperty);
         ToolTipService.SetToolTip(btn, "Exit UBAR");
         btn.Click += (s, e) =>

@@ -30,16 +30,14 @@ public sealed class GpuModule : IUbarModule
         {
             Glyph = "\uEDA3",
             FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 13,
-            Opacity = 0.8
         };
-        host.Children.Add(_icon);
+        host.Children.Add(UiTokens.Icon(_icon, 1, dim: true));
 
         // Usage text and bar
         var usagePanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        _text = new TextBlock { Text = "GPU: --%", FontSize = 12, Width = 55, VerticalAlignment = VerticalAlignment.Center };
+        _text = UiTokens.Text(new TextBlock { Text = "GPU: --%", VerticalAlignment = VerticalAlignment.Center }, width: 55);
         usagePanel.Children.Add(_text);
-        _usageBar = new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, CornerRadius = new CornerRadius(2), VerticalAlignment = VerticalAlignment.Center };
+        _usageBar = UiTokens.Round(new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, VerticalAlignment = VerticalAlignment.Center }, 2);
         usagePanel.Children.Add(_usageBar);
         host.Children.Add(usagePanel);
 

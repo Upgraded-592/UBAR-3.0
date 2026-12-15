@@ -28,15 +28,13 @@ public sealed class VramModule : IUbarModule
         {
             Glyph = "\uE964", // SmartCardVisual
             FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 13,
-            Opacity = 0.8
         };
-        host.Children.Add(_icon);
+        host.Children.Add(UiTokens.Icon(_icon, 1, dim: true));
 
-        _text = new TextBlock { Text = "VRAM: --%", FontSize = 12, Width = 60, VerticalAlignment = VerticalAlignment.Center };
+        _text = UiTokens.Text(new TextBlock { Text = "VRAM: --%", VerticalAlignment = VerticalAlignment.Center }, width: 60);
         host.Children.Add(_text);
 
-        _bar = new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, CornerRadius = new CornerRadius(2), VerticalAlignment = VerticalAlignment.Center };
+        _bar = UiTokens.Round(new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, VerticalAlignment = VerticalAlignment.Center }, 2);
         host.Children.Add(_bar);
 
         return host;

@@ -17,8 +17,8 @@ internal static class ModuleUi
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), // hit-testable gaps for Tapped/wheel
         };
         ToolTipService.SetToolTip(host, tooltip);
-        icon = new FontIcon { Glyph = glyph, FontFamily = new FontFamily("Segoe Fluent Icons"), FontSize = 13, Opacity = 0.8 };
-        label = new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        icon = UiTokens.Icon(new FontIcon { Glyph = glyph, FontFamily = new FontFamily("Segoe Fluent Icons") }, 1, dim: true);
+        label = UiTokens.Text(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
         host.Children.Add(icon);
         host.Children.Add(label);
         return host;

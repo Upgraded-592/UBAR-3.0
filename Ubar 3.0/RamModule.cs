@@ -20,10 +20,10 @@ public sealed class RamModule : IUbarModule
         _ctx = ctx;
         var host = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         ToolTipService.SetToolTip(host, "Memory Usage");
-        host.Children.Add(new FontIcon { Glyph = "\uEEA0", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe Fluent Icons"), FontSize = 13, Opacity = 0.8 });
-        _text = new TextBlock { Text = "RAM: --%", FontSize = 12, Width = 55, VerticalAlignment = VerticalAlignment.Center };
+        host.Children.Add(UiTokens.Icon(new FontIcon { Glyph = "\uEEA0", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe Fluent Icons") }, 1, dim: true));
+        _text = UiTokens.Text(new TextBlock { Text = "RAM: --%", VerticalAlignment = VerticalAlignment.Center }, width: 55);
         host.Children.Add(_text);
-        _bar = new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, CornerRadius = new CornerRadius(2), VerticalAlignment = VerticalAlignment.Center };
+        _bar = UiTokens.Round(new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, VerticalAlignment = VerticalAlignment.Center }, 2);
         host.Children.Add(_bar);
         return host;
     }

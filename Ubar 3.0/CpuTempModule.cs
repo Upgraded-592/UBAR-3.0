@@ -28,15 +28,13 @@ public sealed class CpuTempModule : IUbarModule
         {
             Glyph = "\uD83C\uDF21", // 🌡 thermometer
             FontFamily = new FontFamily("Segoe UI Symbol"), // monochrome code-style icon, not the color emoji
-            FontSize = 15, // emoji glyphs render smaller than Fluent PUA glyphs, so bump up to match the 13px neighbors
-            Opacity = 0.8
         };
-        host.Children.Add(_icon);
+        host.Children.Add(UiTokens.Icon(_icon, 3, dim: true)); // +3: emoji glyphs render smaller than Fluent PUA glyphs, so bump up to match the 13px neighbors
 
-        _text = new TextBlock { Text = "CPU: --°C", FontSize = 12, Width = 65, VerticalAlignment = VerticalAlignment.Center };
+        _text = UiTokens.Text(new TextBlock { Text = "CPU: --°C", VerticalAlignment = VerticalAlignment.Center }, width: 65);
         host.Children.Add(_text);
 
-        _bar = new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, CornerRadius = new CornerRadius(2), VerticalAlignment = VerticalAlignment.Center };
+        _bar = UiTokens.Round(new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, VerticalAlignment = VerticalAlignment.Center }, 2);
         host.Children.Add(_bar);
 
         return host;
