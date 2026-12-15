@@ -436,6 +436,13 @@ public sealed class LyricsProviderManager
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
+                    // OppositeAligned = second singer (shown on the right).
+                    int singer =
+                        TryGetPropertyIgnoreCase(segment, "OppositeAligned", out var opposite) &&
+                        opposite.ValueKind == JsonValueKind.True
+                            ? 2
+                            : 1;
+
                     if (syncType.Equals(
                             "Line",
                             StringComparison.OrdinalIgnoreCase))
@@ -453,7 +460,8 @@ public sealed class LyricsProviderManager
                                     Text = lineText,
                                     StartTime = start,
                                     EndTime = end,
-                                    LineIndex = lineIndex
+                                    LineIndex = lineIndex,
+                                    Singer = singer
                                 }
                             );
                         }
@@ -493,7 +501,8 @@ public sealed class LyricsProviderManager
                                     LineIndex = lineIndex,
                                     // Spicy marks syllables that join the next one ("Hel"+"lo").
                                     IsPartOfWord = TryGetPropertyIgnoreCase(syllable, "IsPartOfWord", out var part) &&
-                                                   part.ValueKind == JsonValueKind.True
+                                                   part.ValueKind == JsonValueKind.True,
+                                    Singer = singer
                                 }
                             );
                         }
@@ -501,7 +510,52 @@ public sealed class LyricsProviderManager
                         candidate.IsWordSynced = true;
                     }
 
+                    // Backing vocals: Background = [{ Syllables, StartTime, EndTime }].
+                    if (TryGetPropertyIgnoreCase(segment, "Background", out var background) &&
+                        background.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (JsonElement group in background.EnumerateArray())
+                        {
+                            if (!TryGetPropertyIgnoreCase(group, "Syllables", out var bgSyllables) ||
+                                bgSyllables.ValueKind != JsonValueKind.Array)
+                            {
+                                continue;
+                            }
+
+                            foreach (JsonElement syllable in bgSyllables.EnumerateArray())
+                            {
+                                string? text = GetString(syllable, "Text");
+                                double start = GetDouble(syllable, "StartTime");
+                                double end = GetDouble(syllable, "EndTime");
+
+                                if (string.IsNullOrEmpty(text) || end <= start)
+                                    continue;
+
+                                candidate.Words.Add(
+                                    new MusicPlayerWindow.KaraokeWord
+                                    {
+                                        Text = text,
+                                        StartTime = start,
+                                        EndTime = end,
+                                        LineIndex = lineIndex,
+                                        IsPartOfWord = TryGetPropertyIgnoreCase(syllable, "IsPartOfWord", out var bgPart) &&
+                                                       bgPart.ValueKind == JsonValueKind.True,
+                                        Singer = singer,
+                                        IsBackground = true
+                                    }
+                                );
+                            }
+                        }
+                    }
+
                     lineIndex++;
+                }
+
+                // Only lay out by singer when there really is a second singer.
+                if (!candidate.Words.Any(w => w.Singer == 2))
+                {
+                    foreach (var w in candidate.Words)
+                        w.Singer = 0;
                 }
             }
 
@@ -1800,6 +1854,10 @@ public sealed class LyricsProviderManager
 
             int lineIndex = 0;
 
+            // ttm:agent -> singer number in order of first appearance
+            // (1 = left, 2 = right, 3+ = centre).
+            var singerOrder = new Dictionary<string, int>();
+
             foreach (XElement paragraph in xml
                          .Descendants()
                          .Where(element =>
@@ -1808,6 +1866,18 @@ public sealed class LyricsProviderManager
                 double? paragraphStart = ParseTtmlTime(
                     GetXmlAttribute(paragraph, "begin")
                 );
+
+                string? agent = GetXmlAttribute(paragraph, "agent");
+                int singer = 0;
+                if (!string.IsNullOrEmpty(agent))
+                {
+                    if (!singerOrder.TryGetValue(agent, out singer))
+                    {
+                        singer = singerOrder.Count + 1;
+                        singerOrder[agent] = singer;
+                    }
+                    singer = Math.Min(3, singer);
+                }
 
                 double? paragraphEnd = ParseTtmlTime(
                     GetXmlAttribute(paragraph, "end")
@@ -1835,7 +1905,8 @@ public sealed class LyricsProviderManager
                                 Text = paragraphText,
                                 StartTime = paragraphStart.Value,
                                 EndTime = end,
-                                LineIndex = lineIndex
+                                LineIndex = lineIndex,
+                                Singer = singer
                             }
                         );
                     }
@@ -1884,7 +1955,11 @@ public sealed class LyricsProviderManager
                                 StartTime = start.Value,
                                 EndTime = end.Value,
                                 LineIndex = lineIndex,
-                                IsPartOfWord = joinsNext
+                                IsPartOfWord = joinsNext,
+                                Singer = singer,
+                                IsBackground = span.AncestorsAndSelf()
+                                    .TakeWhile(element => element != paragraph)
+                                    .Any(element => GetXmlAttribute(element, "role") == "x-bg")
                             }
                         );
                         fromSpans = true;
@@ -1892,6 +1967,13 @@ public sealed class LyricsProviderManager
                 }
 
                 lineIndex++;
+            }
+
+            // Only lay out by singer when there really is a second singer.
+            if (!words.Any(w => w.Singer == 2))
+            {
+                foreach (var w in words)
+                    w.Singer = 0;
             }
         }
         catch (Exception ex) when (ex is System.Xml.XmlException or FormatException or InvalidOperationException)

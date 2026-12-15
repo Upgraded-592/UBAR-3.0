@@ -426,6 +426,8 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
                 json.WriteNumber("endTime", w.EndTime);
                 json.WriteNumber("lineIndex", w.LineIndex);
                 json.WriteBoolean("isPartOfWord", w.IsPartOfWord);
+                json.WriteNumber("singer", w.Singer);
+                json.WriteBoolean("isBackground", w.IsBackground);
                 json.WriteEndObject();
             }
             json.WriteEndArray();

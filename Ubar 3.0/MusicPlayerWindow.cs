@@ -520,6 +520,10 @@ public sealed class MusicPlayerWindow : Window, IMusicFlyout
         public double EndTime { get; set; }
         public int LineIndex { get; set; }
         public bool IsPartOfWord { get; set; }
+        // 0 = single singer; 1 = left, 2 = right, 3 = centre (duets/trios).
+        public int Singer { get; set; }
+        // Backing vocal (Spicy "Background", TTML ttm:role="x-bg").
+        public bool IsBackground { get; set; }
     }
 
     private int FindActiveKaraokeWord(double elapsedSeconds)
