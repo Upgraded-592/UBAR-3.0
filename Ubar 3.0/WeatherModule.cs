@@ -72,9 +72,24 @@ public sealed class WeatherModule : IUbarModule
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(intervalMinutes) };
         _timer.Tick += async (_, _) => await FetchWeatherAsync();
         _timer.Start();
+        UiTokens.Changed += OnSettingsChanged;
 
         return _host;
     }
+
+    // Settings window edits arrive through the live reload; refetch only when a weather field changed.
+    private void OnSettingsChanged()
+    {
+        var s = UiTokens.General;
+        if (_settings != null && WeatherKey(s) == WeatherKey(_settings)) return;
+        _settings = s;
+        if (_timer != null)
+            _timer.Interval = TimeSpan.FromMinutes(s.WeatherRefreshInterval > 0 ? s.WeatherRefreshInterval : 15);
+        _ = FetchWeatherAsync();
+    }
+
+    private static string WeatherKey(GeneralSettings s) => FormattableString.Invariant(
+        $"{s.WeatherLocationMode}|{s.WeatherCityName}|{s.WeatherLatitude}|{s.WeatherLongitude}|{s.WeatherUnits}|{s.WeatherRefreshInterval}|{s.WeatherApiKey}");
 
     private async Task FetchWeatherAsync()
     {
@@ -254,6 +269,7 @@ public sealed class WeatherModule : IUbarModule
 
     public void Dispose()
     {
+        UiTokens.Changed -= OnSettingsChanged;
         _timer?.Stop();
         _timer = null;
         _http.Dispose();

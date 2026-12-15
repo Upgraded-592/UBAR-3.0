@@ -12,12 +12,12 @@ using Windows.Graphics;
 namespace Ubar3;
 
 /// <summary>
-/// Settings window. Currently hosts the module layout editor: modules can be
-/// dragged between the Left / Center / Right zones and reordered within a zone.
-/// Every change is applied to <see cref="ModuleManager"/> immediately and
+/// Settings window: a NavigationView of pages (SettingsPages.cs). This file is the Bar layout page,
+/// the module layout editor: modules can be dragged between the Left / Center / Right zones and
+/// reordered within a zone. Every change is applied to <see cref="ModuleManager"/> immediately and
 /// persisted through <see cref="ModuleLayoutService"/>.
 /// </summary>
-public sealed class SettingsWindow : Window
+public sealed partial class SettingsWindow : Window
 {
     private static readonly ModuleAlignment[] Zones =
     {
@@ -34,9 +34,9 @@ public sealed class SettingsWindow : Window
     {
         Title = "UBAR Settings";
         SystemBackdrop = new MicaBackdrop();
-        AppWindow.Resize(new SizeInt32(980, 620));
+        AppWindow.Resize(new SizeInt32(1320, 800)); // Bar layout needs ~310 px per zone beside the nav pane
 
-        Content = BuildContent();
+        Content = BuildShell();
         RefreshLists();
 
         App.Modules.LayoutChanged += OnLayoutChanged;

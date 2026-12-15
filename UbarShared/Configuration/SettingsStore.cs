@@ -118,33 +118,46 @@ public static class SettingsStore
             return false; // locked mid-write by an editor
         }
 
+        invalid = !TryParseGeneralSettings(json, out settings, out _);
+        return !invalid;
+    }
+
+    /// <summary>Parses settings JSON (a settings file or an imported profile) and normalizes it; never throws.</summary>
+    public static bool TryParseGeneralSettings(string json, out GeneralSettings settings, out string error)
+    {
+        error = string.Empty;
         try
         {
             settings = JsonSerializer.Deserialize<GeneralSettings>(json, s_jsonOpts) ?? new GeneralSettings();
             settings.Appearance ??= new AppearanceSettings();
             settings.Appearance.Normalize();
+            settings.WorldClockZones ??= new List<string>();
             return true;
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
             settings = new GeneralSettings();
-            invalid = true;
+            error = ex.Message;
             return false;
         }
     }
 
-    public static void SaveGeneralSettings(GeneralSettings settings)
+    public static string SerializeGeneralSettings(GeneralSettings settings) => JsonSerializer.Serialize(settings, s_jsonOpts);
+
+    /// <summary>Writes the settings file atomically; false when it could not be written.</summary>
+    public static bool SaveGeneralSettings(GeneralSettings settings)
     {
         try
         {
             string path = GeneralSettingsPath;
             string tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(settings, s_jsonOpts));
+            File.WriteAllText(tmp, SerializeGeneralSettings(settings));
             File.Move(tmp, path, overwrite: true); // atomic: a crash never leaves half a file
+            return true;
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Best effort
+            return false;
         }
     }
 
