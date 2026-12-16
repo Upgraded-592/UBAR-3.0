@@ -1,4 +1,5 @@
-# Builds Installer\bin\Release\UBAR-Setup.msi.
+# Builds Installer\bin\Release\UBAR-Setup.msi and Installer\Bundle\bin\Release\UBAR-Setup.exe
+# (the .exe also installs the PawnIO driver; use it for new PCs).
 #   .\Installer\build-msi.ps1 [-Version 3.0.1]
 # Publishes UBAR and UbarSensors self-contained (no .NET or Windows App SDK install needed on the target PC),
 # then packs them with WiX v5. Everything it writes stays under Installer\obj and Installer\bin.
@@ -19,7 +20,9 @@ if ($LASTEXITCODE) { throw "UbarSensors publish failed ($LASTEXITCODE)" }
 # schtasks /XML wants UTF-16.
 [IO.File]::WriteAllText("$pub\UbarSensorsTask.xml", [IO.File]::ReadAllText("$PSScriptRoot\UbarSensorsTask.xml"), [Text.Encoding]::Unicode)
 
-dotnet build "$PSScriptRoot\UbarInstaller.wixproj" -c Release "-p:PublishRoot=$pub" "-p:ProductVersion=$Version" -nologo -v q
-if ($LASTEXITCODE) { throw "MSI build failed ($LASTEXITCODE)" }
+# The bundle builds the MSI through its project reference.
+dotnet build "$PSScriptRoot\Bundle\UbarBundle.wixproj" -c Release "-p:PublishRoot=$pub" "-p:ProductVersion=$Version" -nologo -v q
+if ($LASTEXITCODE) { throw "Installer build failed ($LASTEXITCODE)" }
 
-Get-Item "$PSScriptRoot\bin\Release\UBAR-Setup.msi" | Select-Object FullName, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } }
+Get-Item "$PSScriptRoot\bin\Release\UBAR-Setup.msi", "$PSScriptRoot\Bundle\bin\Release\UBAR-Setup.exe" |
+    Select-Object FullName, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } }

@@ -11,6 +11,8 @@
     <!-- False positives: ICE38/43/57 flag per-machine Start menu shortcuts; ICE03 flags odd language ids
          in the version resources of some third-party DLLs. -->
     <SuppressIces>ICE03;ICE38;ICE43;ICE57</SuppressIces>
+    <!-- The bundle (UBAR-Setup.exe) is its own project. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Bundle\**</DefaultItemExcludes>
     <DefineConstants>PublishRoot=$(PublishRoot);ProductVersion=$(ProductVersion)</DefineConstants>
   </PropertyGroup>
 

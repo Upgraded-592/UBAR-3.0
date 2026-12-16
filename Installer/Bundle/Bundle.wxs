@@ -1,0 +1,40 @@
+<!--
+  UBAR-Setup.exe = PawnIO driver + UBAR MSI.
+
+  PawnIO (by namazso) is what UbarSensors' LibreHardwareMonitor uses to read CPU and GPU temperatures.
+  Its site gives no redistribution terms, so its installer is NOT embedded here: the bundle downloads
+  the official signed 2.2.0 release from GitHub at install time, checked against the size and SHA-512 below.
+  Skipped when PawnIO is already installed. Permanent: other tools (FanControl, LibreHardwareMonitor) share
+  the driver, so uninstalling UBAR leaves it. Vital="no": if it fails, UBAR still installs (no temperatures).
+  To move to a newer PawnIO: update the URL, Size, Hash and Version together.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Bundle Name="UBAR" Manufacturer="UBAR" Version="$(ProductVersion)"
+          UpgradeCode="{A3FC57F9-EF16-429C-80BB-E1B88CE85EB3}" IconSourceFile="..\..\Ubar 3.0\Assets\AppIcon.ico">
+
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="https://pawnio.eu/"
+                                              SuppressOptionsUI="yes" ShowVersion="yes" />
+    </BootstrapperApplication>
+
+    <util:RegistrySearch Id="FindPawnIO" Root="HKLM" Bitness="always64"
+                         Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO"
+                         Value="DisplayVersion" Variable="PawnIOVersion" />
+
+    <Chain>
+      <ExePackage Id="PawnIO" DisplayName="PawnIO driver (CPU and GPU temperatures)"
+                  DetectCondition="PawnIOVersion" InstallArguments="-install -silent"
+                  Permanent="yes" Vital="no" PerMachine="yes">
+        <ExePackagePayload Name="PawnIO_setup.exe"
+                           DownloadUrl="https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe"
+                           Size="3410960"
+                           Hash="9415A97341DFC69D34C4F7F5081E70782BA712D8EA7D0C2EA2B44A0E90B1567CD53E400B3D29562B723D3763E0FF00116E97E2072D3FEFC3A1821413AA937AFD"
+                           ProductName="PawnIO" Description="PawnIO" Version="2.2.0.0" />
+      </ExePackage>
+
+      <MsiPackage Id="UBAR" SourceFile="..\bin\Release\UBAR-Setup.msi" />
+    </Chain>
+  </Bundle>
+</Wix>
