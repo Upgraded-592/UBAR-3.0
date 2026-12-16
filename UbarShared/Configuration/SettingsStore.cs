@@ -242,7 +242,7 @@ public sealed class GeneralSettings
 {
     public bool AutoHideOnFullscreen { get; set; } = true;
     public int BarHeightDip { get; set; } = 60;
-    public bool ShowClockSeconds { get; set; } = false;
+    public bool ShowClockSeconds { get; set; } = true;
     public string Theme { get; set; } = "System"; // System, Light, Dark
 
     // Weather module settings

@@ -89,7 +89,7 @@ public sealed class WeatherModule : IUbarModule
     }
 
     private static string WeatherKey(GeneralSettings s) => FormattableString.Invariant(
-        $"{s.WeatherLocationMode}|{s.WeatherCityName}|{s.WeatherLatitude}|{s.WeatherLongitude}|{s.WeatherUnits}|{s.WeatherRefreshInterval}|{s.WeatherApiKey}");
+        $"{s.WeatherLocationMode}|{s.WeatherCityName}|{s.WeatherLatitude}|{s.WeatherLongitude}|{s.WeatherUnits}|{s.WeatherRefreshInterval}|{s.WeatherShowForecast}|{s.WeatherApiKey}");
 
     private async Task FetchWeatherAsync()
     {
@@ -152,6 +152,8 @@ public sealed class WeatherModule : IUbarModule
             string iconGlyph = MapConditionToGlyph(weatherCode, conditionText);
             string unitSymbol = units == "imperial" ? "°F" : "°C";
             string tooltip = string.IsNullOrWhiteSpace(city) ? conditionText : $"{conditionText} — {city}";
+            if (_settings.WeatherShowForecast)
+                tooltip += await ForecastTextAsync(query, apiKey, units, unitSymbol);
 
             UpdateUI($"{temp:F0}{unitSymbol}", iconGlyph, tooltip);
         }
@@ -169,6 +171,32 @@ public sealed class WeatherModule : IUbarModule
         {
             Logger.Log($"[WeatherModule] Unexpected error: {ex.Message}");
             UpdateUI("--°", "\u2600", "Error");
+        }
+    }
+
+    // Next three days for the tooltip. A second API call, so a failure here keeps the current weather.
+    private async Task<string> ForecastTextAsync(string query, string apiKey, string units, string unitSymbol)
+    {
+        try
+        {
+            var json = await _http.GetStringAsync(
+                $"https://api.tomorrow.io/v4/weather/forecast?location={query}&timesteps=1d&apikey={apiKey}&units={units}");
+            using var doc = JsonDocument.Parse(json);
+            var lines = new List<string>();
+            foreach (var day in doc.RootElement.GetProperty("timelines").GetProperty("daily").EnumerateArray().Take(3))
+            {
+                var v = day.GetProperty("values");
+                var date = day.GetProperty("time").GetDateTimeOffset().LocalDateTime.Date;
+                string name = date == DateTime.Today ? "Today" : date.ToString("ddd");
+                string cond = v.TryGetProperty("weatherCodeMax", out var c) ? GetConditionText(c.GetInt32()) : "";
+                lines.Add($"{name}  {v.GetProperty("temperatureMax").GetDouble():F0}{unitSymbol} / {v.GetProperty("temperatureMin").GetDouble():F0}{unitSymbol}  {cond}");
+            }
+            return lines.Count == 0 ? "" : "\n\n" + string.Join("\n", lines);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException or TaskCanceledException)
+        {
+            Logger.Log($"[WeatherModule] Forecast failed: {ex.GetType().Name}");
+            return "";
         }
     }
 

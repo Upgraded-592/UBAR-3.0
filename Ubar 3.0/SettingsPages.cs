@@ -142,6 +142,8 @@ public sealed partial class SettingsWindow
             s => s.Appearance.BarBackground, v => _s.Appearance.BarBackground = v);
         ToggleRow(page, "Bar border", "Thin line along the bottom edge of the bar.",
             s => s.Appearance.ShowBarBorder, v => _s.Appearance.ShowBarBorder = v);
+        ToggleRow(page, "Hide for fullscreen apps", "Hides the bar while a game or video is fullscreen on this screen.",
+            s => s.AutoHideOnFullscreen, v => _s.AutoHideOnFullscreen = v);
 
         Section(page, "Text and icons");
         SliderRow(page, "Text size", "Size of module text. Icons and widths grow with it.",
@@ -183,6 +185,8 @@ public sealed partial class SettingsWindow
         var page = NewPage("Modules", "Options for individual modules. To move or hide modules, use Bar layout.");
 
         Section(page, "Clock");
+        ToggleRow(page, "Show seconds", "Off shows hours and minutes only.",
+            s => s.ShowClockSeconds, v => _s.ShowClockSeconds = v);
         TextRow(page, "World clocks", "Time zones shown in the clock tooltip, separated by commas, for example UTC, Tokyo Standard Time.",
             s => string.Join(", ", s.WorldClockZones),
             v => _s.WorldClockZones = SplitList(v),
@@ -210,6 +214,8 @@ public sealed partial class SettingsWindow
             when: () => _s.WeatherLocationMode == "manual");
         SliderRow(page, "Refresh every (minutes)", "How often the weather is fetched.",
             5, 120, 5, s => s.WeatherRefreshInterval, v => _s.WeatherRefreshInterval = (int)v);
+        ToggleRow(page, "Forecast in tooltip", "Adds the next three days to the weather tooltip. Uses a second API call per refresh.",
+            s => s.WeatherShowForecast, v => _s.WeatherShowForecast = v);
         var key = InfoRow(page, "Tomorrow.io API key", "Set it in the TOMORROW_API_KEY environment variable. The key itself is never shown here.");
         _syncs.Add(() => key.Text = HasValue("TOMORROW_API_KEY") || _s.WeatherApiKey.Length > 0 ? "Set" : "Not set: weather cannot load");
 

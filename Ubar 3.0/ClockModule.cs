@@ -35,7 +35,7 @@ public sealed class ClockModule : IUbarModule
         }, 2), x => x.Foreground = UiTokens.AccentBrush));
         _text = UiTokens.Text(new TextBlock
         {
-            Text = DateTime.Now.ToString("hh:mm:ss tt"),
+            Text = Now(),
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
         }, 2);
@@ -72,6 +72,8 @@ public sealed class ClockModule : IUbarModule
 
     private void OnTick(SystemMetrics _)
     {
-        if (_text != null) _text.Text = DateTime.Now.ToString("hh:mm:ss tt");
+        if (_text != null) _text.Text = Now();
     }
+
+    private static string Now() => DateTime.Now.ToString(UiTokens.General.ShowClockSeconds ? "hh:mm:ss tt" : "hh:mm tt");
 }
