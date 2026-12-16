@@ -25,6 +25,12 @@ public sealed class RamModule : IUbarModule
         host.Children.Add(_text);
         _bar = UiTokens.Round(new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, VerticalAlignment = VerticalAlignment.Center }, 2);
         host.Children.Add(_bar);
+        ModuleUi.AttachDetails(host, ctx.Metrics as HardwareMonitoringService, "Memory", m =>
+        {
+            double total = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 1073741824.0; // physical RAM, GB
+            double used = total * m.RamUsage / 100;
+            return $"In use: {used:F1} GB of {total:F1} GB ({m.RamUsage:F0}%)\nAvailable: {total - used:F1} GB";
+        });
         return host;
     }
 
@@ -34,7 +40,19 @@ public sealed class RamModule : IUbarModule
 
     private void OnTick(SystemMetrics m)
     {
-        if (_text != null) _text.Text = $"RAM: {m.RamUsage:F0}%";
-        if (_bar  != null) _bar.Value  = m.RamUsage;
+        if (_text == null || _bar == null) return;
+        _text.Text = $"RAM: {m.RamUsage:F0}%";
+        _bar.Value = m.RamUsage;
+        var a = UiTokens.General.Alerts;
+        if (ModuleUi.AlertBrush(m.RamUsage, a.RamUsageWarn, a.RamUsageCritical) is { } brush)
+        {
+            _text.Foreground = brush;
+            _bar.Foreground = brush;
+        }
+        else
+        {
+            _text.ClearValue(TextBlock.ForegroundProperty);
+            _bar.ClearValue(ProgressBar.ForegroundProperty);
+        }
     }
 }

@@ -23,4 +23,37 @@ internal static class ModuleUi
         host.Children.Add(label);
         return host;
     }
+
+    private static readonly SolidColorBrush WarnBrush = new(Microsoft.UI.Colors.OrangeRed);
+    private static readonly SolidColorBrush CriticalBrush = new(Microsoft.UI.Colors.Red);
+
+    /// <summary>Red at or above <paramref name="critical"/>, orange at or above <paramref name="warn"/>, otherwise null (the module's own colour).</summary>
+    public static Brush? AlertBrush(double value, double warn, double critical) =>
+        value >= Math.Max(warn, critical) ? CriticalBrush : value >= warn ? WarnBrush : null;
+
+    /// <summary>Click opens a panel of live details under the module; it listens to the monitor only while open.</summary>
+    public static void AttachDetails(Panel host, HardwareMonitoringService? monitor, string title, Func<ExtendedSystemMetrics, string> details)
+    {
+        if (monitor == null) return;
+        host.Background ??= new SolidColorBrush(Microsoft.UI.Colors.Transparent); // gaps between icon and text take the click too
+        var body = new TextBlock { Margin = new Thickness(0, 6, 0, 0), IsTextSelectionEnabled = true };
+        var panel = new StackPanel { MinWidth = 240 };
+        panel.Children.Add(new TextBlock { Text = title, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+        panel.Children.Add(body);
+        var flyout = new Flyout
+        {
+            Content = panel,
+            Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom,
+            ShouldConstrainToRootBounds = false, // the bar window is one row tall; draw the panel in its own window
+        };
+        Action<ExtendedSystemMetrics> update = m => body.Text = details(m);
+        flyout.Opened += (_, _) => monitor.SubscribeExtended(update);
+        flyout.Closed += (_, _) => monitor.UnsubscribeExtended(update);
+        host.Tapped += (_, e) =>
+        {
+            body.Text = "Reading…";
+            flyout.ShowAt(host);
+            e.Handled = true;
+        };
+    }
 }

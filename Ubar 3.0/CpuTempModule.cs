@@ -37,6 +37,7 @@ public sealed class CpuTempModule : IUbarModule
         _bar = UiTokens.Round(new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, VerticalAlignment = VerticalAlignment.Center }, 2);
         host.Children.Add(_bar);
 
+        ModuleUi.AttachDetails(host, _monitor, "Processor", CpuModule.Details);
         return host;
     }
 
@@ -55,10 +56,9 @@ public sealed class CpuTempModule : IUbarModule
             _bar.Value = Math.Clamp(temp, 0, 100);
 
             // Color coding based on temperature
-            _text.Foreground = temp switch
+            var a = UiTokens.General.Alerts;
+            _text.Foreground = ModuleUi.AlertBrush(temp, a.CpuTempWarn, a.CpuTempCritical) ?? temp switch
             {
-                >= 85 => new SolidColorBrush(Microsoft.UI.Colors.Red),
-                >= 75 => new SolidColorBrush(Microsoft.UI.Colors.OrangeRed),
                 >= 65 => new SolidColorBrush(Microsoft.UI.Colors.Orange),
                 >= 55 => new SolidColorBrush(Microsoft.UI.Colors.Yellow),
                 _ => new SolidColorBrush(Microsoft.UI.Colors.LimeGreen)

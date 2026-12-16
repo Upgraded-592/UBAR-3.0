@@ -219,6 +219,22 @@ public sealed partial class SettingsWindow
         var key = InfoRow(page, "Tomorrow.io API key", "Set it in the TOMORROW_API_KEY environment variable. The key itself is never shown here.");
         _syncs.Add(() => key.Text = HasValue("TOMORROW_API_KEY") || _s.WeatherApiKey.Length > 0 ? "Set" : "Not set: weather cannot load");
 
+        Section(page, "Warning colours");
+        void Levels(string what, string unit, double max, Func<MetricAlerts, double> warn, Action<double> setWarn,
+            Func<MetricAlerts, double> critical, Action<double> setCritical)
+        {
+            SliderRow(page, $"{what}: warning ({unit})", $"{what} turns orange-red at or above this.",
+                0, max, 1, s => warn(s.Alerts), setWarn);
+            SliderRow(page, $"{what}: critical ({unit})", $"{what} turns red at or above this. Below the warning level, the warning level counts.",
+                0, max, 1, s => critical(s.Alerts), setCritical);
+        }
+        Levels("CPU usage", "%", 100, a => a.CpuUsageWarn, v => _s.Alerts.CpuUsageWarn = v, a => a.CpuUsageCritical, v => _s.Alerts.CpuUsageCritical = v);
+        Levels("RAM usage", "%", 100, a => a.RamUsageWarn, v => _s.Alerts.RamUsageWarn = v, a => a.RamUsageCritical, v => _s.Alerts.RamUsageCritical = v);
+        Levels("GPU usage", "%", 100, a => a.GpuUsageWarn, v => _s.Alerts.GpuUsageWarn = v, a => a.GpuUsageCritical, v => _s.Alerts.GpuUsageCritical = v);
+        Levels("VRAM usage", "%", 100, a => a.VramUsageWarn, v => _s.Alerts.VramUsageWarn = v, a => a.VramUsageCritical, v => _s.Alerts.VramUsageCritical = v);
+        Levels("CPU temperature", "°C", 110, a => a.CpuTempWarn, v => _s.Alerts.CpuTempWarn = v, a => a.CpuTempCritical, v => _s.Alerts.CpuTempCritical = v);
+        Levels("GPU temperature", "°C", 110, a => a.GpuTempWarn, v => _s.Alerts.GpuTempWarn = v, a => a.GpuTempCritical, v => _s.Alerts.GpuTempCritical = v);
+
         Section(page, "3D printer");
         TextRow(page, "Printer IP address", "Local IP address of the Bambu Lab printer. Applies when UBAR restarts.",
             s => s.BambuPrinterIp, v => _s.BambuPrinterIp = v.Trim(),

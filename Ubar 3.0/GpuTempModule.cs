@@ -37,6 +37,7 @@ public sealed class GpuTempModule : IUbarModule
         _bar = UiTokens.Round(new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, VerticalAlignment = VerticalAlignment.Center }, 2);
         host.Children.Add(_bar);
 
+        ModuleUi.AttachDetails(host, _monitor, "Graphics", GpuModule.Details);
         return host;
     }
 
@@ -54,10 +55,9 @@ public sealed class GpuTempModule : IUbarModule
             _text.Text = $"GPU: {temp:F0}°C";
             _bar.Value = Math.Clamp(temp, 0, 100);
 
-            _text.Foreground = temp switch
+            var a = UiTokens.General.Alerts;
+            _text.Foreground = ModuleUi.AlertBrush(temp, a.GpuTempWarn, a.GpuTempCritical) ?? temp switch
             {
-                >= 85 => new SolidColorBrush(Microsoft.UI.Colors.Red),
-                >= 75 => new SolidColorBrush(Microsoft.UI.Colors.OrangeRed),
                 >= 65 => new SolidColorBrush(Microsoft.UI.Colors.Orange),
                 >= 55 => new SolidColorBrush(Microsoft.UI.Colors.Yellow),
                 _ => new SolidColorBrush(Microsoft.UI.Colors.LimeGreen)

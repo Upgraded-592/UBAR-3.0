@@ -20,6 +20,10 @@ public sealed class NetworkModule : IUbarModule
         _monitor = ctx.Metrics as HardwareMonitoringService;
         var host = ModuleUi.IconText(Glyph, "↓ --  ↑ --", "Network throughput (all adapters)", out _, out _text);
         _text.MinWidth = 120;
+        ModuleUi.AttachDetails(host, _monitor, "Network", m =>
+            $"Download: {FormatRate(m.NetDownBytesPerSec)}\nUpload: {FormatRate(m.NetUpBytesPerSec)}\n"
+            + $"Peak: ↓ {FormatRate(_peakDown)}  ↑ {FormatRate(_peakUp)}\n"
+            + $"Since UBAR started: ↓ {FormatBytes(_totalDown)}  ↑ {FormatBytes(_totalUp)}");
         return host;
     }
 
@@ -27,10 +31,23 @@ public sealed class NetworkModule : IUbarModule
     public void OnDisabled() => _monitor?.UnsubscribeExtended(OnTick);
     public void Dispose() { }
 
+    // Session statistics for the details panel; totals integrate the rate over the real time between ticks.
+    private double _peakDown, _peakUp, _totalDown, _totalUp;
+    private long _lastTick = Environment.TickCount64;
+
     private void OnTick(ExtendedSystemMetrics m)
     {
+        long now = Environment.TickCount64;
+        double seconds = Math.Min((now - _lastTick) / 1000.0, 10); // a long gap (sleep) adds nothing made up
+        _lastTick = now;
+        _totalDown += m.NetDownBytesPerSec * seconds;
+        _totalUp += m.NetUpBytesPerSec * seconds;
+        _peakDown = Math.Max(_peakDown, m.NetDownBytesPerSec);
+        _peakUp = Math.Max(_peakUp, m.NetUpBytesPerSec);
         if (_text != null) _text.Text = $"↓ {FormatRate(m.NetDownBytesPerSec)}  ↑ {FormatRate(m.NetUpBytesPerSec)}";
     }
+
+    private static string FormatBytes(double bytes) => FormatRate(bytes)[..^2]; // same units without "/s"
 
     internal static string FormatRate(double bytesPerSec) => bytesPerSec switch
     {

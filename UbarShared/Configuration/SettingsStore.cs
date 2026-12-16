@@ -132,6 +132,7 @@ public static class SettingsStore
             settings.Appearance ??= new AppearanceSettings();
             settings.Appearance.Normalize();
             settings.WorldClockZones ??= new List<string>();
+            settings.Alerts ??= new MetricAlerts();
             return true;
         }
         catch (JsonException ex)
@@ -265,6 +266,28 @@ public sealed class GeneralSettings
 
     // Look of the bar. Defaults reproduce the original hardcoded values exactly.
     public AppearanceSettings Appearance { get; set; } = new();
+
+    public MetricAlerts Alerts { get; set; } = new();
+}
+
+/// <summary>
+/// Warning (orange) and critical (red) levels for the hardware readouts, in percent or °C.
+/// Defaults match the colours the modules always used; CPU and RAM usage had none before.
+/// </summary>
+public sealed class MetricAlerts
+{
+    public double CpuUsageWarn { get; set; } = 80;
+    public double CpuUsageCritical { get; set; } = 95;
+    public double RamUsageWarn { get; set; } = 80;
+    public double RamUsageCritical { get; set; } = 95;
+    public double GpuUsageWarn { get; set; } = 70;
+    public double GpuUsageCritical { get; set; } = 90;
+    public double VramUsageWarn { get; set; } = 70;
+    public double VramUsageCritical { get; set; } = 90;
+    public double CpuTempWarn { get; set; } = 75;
+    public double CpuTempCritical { get; set; } = 85;
+    public double GpuTempWarn { get; set; } = 75;
+    public double GpuTempCritical { get; set; } = 85;
 }
 
 /// <summary>
