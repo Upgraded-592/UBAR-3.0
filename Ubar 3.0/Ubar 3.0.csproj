@@ -38,7 +38,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\UbarShared\UbarShared.csproj" />
+    <!-- The installer publishes with WindowsAppSDKSelfContained=true, which the SDK rejects on a class library. -->
+    <ProjectReference Include="..\UbarShared\UbarShared.csproj" UndefineProperties="WindowsAppSDKSelfContained" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(DisableMsixProjectCapabilityAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
