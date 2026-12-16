@@ -248,8 +248,11 @@ public sealed partial class SettingsWindow
 
     private FrameworkElement BuildProfilesPage()
     {
-        var page = NewPage("Profiles and backup", "Save your settings to a file, load them on another PC, or start over. "
-            + "Bar layout and launcher apps are not part of a profile.");
+        var page = NewPage("Profiles and backup", "Switch between saved setups, save your settings to a file, or start over. "
+            + "Launcher apps are not part of a profile or an export.");
+
+        Section(page, "Workspace profiles", resettable: false);
+        BuildWorkspaceProfiles(page);
 
         Section(page, "Profiles", resettable: false);
         ActionRow(page, "Export settings", "Saves appearance and module settings to a .json file. Secrets (API key, printer serial) are left out.",
@@ -702,6 +705,95 @@ public sealed partial class SettingsWindow
     }
 
     // ------------------------------------------------------------------ profiles
+
+    // Named profiles of settings plus bar layout; also listed in the bar's right-click menu.
+    private void BuildWorkspaceProfiles(StackPanel page)
+    {
+        const string saveLabel = "Save as profile";
+        const string saveHelp = "Stores the current settings and bar layout under a name, for example Gaming or Minimal. "
+            + "Saving with an existing name updates it. Secrets and the printer address are not stored.";
+        var nameBox = new TextBox { PlaceholderText = "Profile name", MinWidth = 200 };
+        AutomationProperties.SetName(nameBox, "New profile name");
+        var saveButton = new Button { Content = "Save current", MinWidth = 120 };
+        AutomationProperties.SetName(saveButton, saveLabel);
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        controls.Children.Add(nameBox);
+        controls.Children.Add(saveButton);
+        var saveRow = RowFrame(LabelBlock(saveLabel, saveHelp), controls, null);
+        page.Children.Add(saveRow);
+        _searchIndex.Add(new SearchEntry(_buildingPage, _section, saveLabel, saveHelp, saveRow, nameBox));
+
+        var list = new StackPanel();
+        page.Children.Add(list);
+
+        void Refresh()
+        {
+            list.Children.Clear();
+            var names = ProfileService.List();
+            if (names.Count == 0)
+                list.Children.Add(new TextBlock { Text = "No profiles yet.", Opacity = 0.7, Margin = new Thickness(0, 4, 0, 0) });
+            foreach (var name in names)
+            {
+                var switchButton = new Button { Content = "Switch", MinWidth = 90 };
+                AutomationProperties.SetName(switchButton, $"Switch to profile {name}");
+                switchButton.Click += (_, _) =>
+                {
+                    FlushSave();
+                    string? error = ProfileService.Apply(name);
+                    if (error != null) ShowStatus(InfoBarSeverity.Error, "Profile not applied", error);
+                    else ShowStatus(InfoBarSeverity.Success, $"Switched to {name}",
+                        name == ProfileService.UndoName ? "" : $"To go back, switch to \"{ProfileService.UndoName}\".");
+                    Refresh();
+                };
+                var deleteButton = new Button { Content = "Delete", MinWidth = 90 };
+                AutomationProperties.SetName(deleteButton, $"Delete profile {name}");
+                deleteButton.Click += async (_, _) =>
+                {
+                    var dialog = new ContentDialog
+                    {
+                        XamlRoot = Content.XamlRoot,
+                        Title = $"Delete profile \"{name}\"?",
+                        Content = "The profile file is removed. Your current settings are not changed.",
+                        PrimaryButtonText = "Delete",
+                        CloseButtonText = "Cancel",
+                        DefaultButton = ContentDialogButton.Close,
+                    };
+                    if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+                    ProfileService.Delete(name);
+                    Refresh();
+                };
+                var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                buttons.Children.Add(switchButton);
+                buttons.Children.Add(deleteButton);
+                list.Children.Add(RowFrame(LabelBlock(name, name == ProfileService.UndoName
+                    ? "Your settings and bar layout from just before the last switch."
+                    : "Settings and bar layout."), buttons, null));
+            }
+        }
+
+        saveButton.Click += (_, _) =>
+        {
+            string name = nameBox.Text.Trim();
+            string? invalid = ProfileService.ValidateName(name);
+            if (invalid != null)
+            {
+                ShowStatus(InfoBarSeverity.Error, "Profile not saved", invalid);
+                return;
+            }
+            FlushSave();
+            bool exists = ProfileService.List().Contains(name, StringComparer.OrdinalIgnoreCase);
+            try { ProfileService.Save(name, _s); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ShowStatus(InfoBarSeverity.Error, "Profile not saved", ex.Message);
+                return;
+            }
+            nameBox.Text = "";
+            Refresh();
+            ShowStatus(InfoBarSeverity.Success, exists ? "Profile updated" : "Profile saved", name);
+        };
+        Refresh();
+    }
 
     private async System.Threading.Tasks.Task ExportAsync()
     {

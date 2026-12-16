@@ -145,6 +145,24 @@ public sealed class ModuleManager : IDisposable
     }
 
 
+    /// <summary>Applies a saved layout (a workspace profile): zone, order and visibility per module. Unknown ids are skipped.</summary>
+    public void ApplyLayout(IEnumerable<UbarShared.Configuration.ModuleLayoutEntry> entries)
+    {
+        foreach (var e in entries)
+        {
+            var slot = _slots.FirstOrDefault(s => s.Module.Id.Equals(e.Id, StringComparison.OrdinalIgnoreCase));
+            if (slot == null) continue;
+            slot.Alignment = (ModuleAlignment)(int)e.Slot;
+            slot.Order = e.Order;
+            if (slot.IsFaulted) continue;
+            if (e.IsVisible && !slot.IsEnabled) slot.Enable();
+            else if (!e.IsVisible && slot.IsEnabled) slot.Disable();
+            slot.IsVisible = e.IsVisible;
+        }
+        Save();
+        LayoutChanged?.Invoke();
+    }
+
     // ------------------------------------------------------------------ persistence
 
     private void Save()

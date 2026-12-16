@@ -243,6 +243,25 @@ public sealed partial class MainPage : Page
 
         BarContextFlyout.Items.Add(new MenuFlyoutSeparator());
 
+        var profiles = new MenuFlyoutSubItem
+        {
+            Text = "Switch profile",
+            Icon = new FontIcon { Glyph = "", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe Fluent Icons") },
+        };
+        foreach (var name in ProfileService.List())
+        {
+            var item = new MenuFlyoutItem { Text = name };
+            item.Click += (_, _) =>
+            {
+                string? error = ProfileService.Apply(name);
+                if (error != null) Logger.Log($"[MainPage] Profile switch failed: {error}");
+            };
+            profiles.Items.Add(item);
+        }
+        if (profiles.Items.Count == 0)
+            profiles.Items.Add(new MenuFlyoutItem { Text = "No profiles yet: save one in Settings", IsEnabled = false });
+        BarContextFlyout.Items.Add(profiles);
+
         var settingsItem = new MenuFlyoutItem
         {
             Text = "Settings",
