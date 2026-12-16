@@ -1,6 +1,6 @@
 <!--
   Per-machine install to Program Files\UBAR:
-    UBAR (self-contained .NET + Windows App SDK), Start menu shortcut,
+    UBAR (self-contained .NET + Windows App SDK), Start menu shortcut, start at sign-in (HKLM Run),
     Sensors\UbarSensors.exe plus the "UBAR Sensors" logon task that runs it elevated
     (same task register-task.ps1 creates; the installer replaces it and removes it on uninstall).
   User settings in %LOCALAPPDATA%\UBAR are never touched.
@@ -26,7 +26,14 @@
       <Files Directory="SensorsFolder" Include="$(PublishRoot)\sensors\**" />
       <ComponentRef Id="SensorsTaskXml" />
       <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="StartAtSignIn" />
     </Feature>
+
+    <!-- Starts UBAR at sign-in for every user; users can turn it off in Settings > Apps > Startup. -->
+    <Component Id="StartAtSignIn" Directory="INSTALLFOLDER">
+      <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="UBAR"
+                     Type="string" Value="&quot;[INSTALLFOLDER]Ubar 3.0.exe&quot;" KeyPath="yes" />
+    </Component>
 
     <Component Id="SensorsTaskXml" Directory="SensorsFolder">
       <File Id="SensorsTaskXml" Source="$(PublishRoot)\UbarSensorsTask.xml" />
