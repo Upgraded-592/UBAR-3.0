@@ -142,6 +142,10 @@ public sealed partial class SettingsWindow
             s => s.Appearance.BarBackground, v => _s.Appearance.BarBackground = v);
         ToggleRow(page, "Bar border", "Thin line along the bottom edge of the bar.",
             s => s.Appearance.ShowBarBorder, v => _s.Appearance.ShowBarBorder = v);
+        ToggleRow(page, "Group separators", "Thin line between groups: launchers, system monitors, status icons, time and weather, music.",
+            s => s.Appearance.GroupSeparators, v => _s.Appearance.GroupSeparators = v);
+        ToggleRow(page, "Running app dots", "Small dot under a launcher whose program is open. Works for launchers that start an .exe.",
+            s => s.Appearance.LauncherRunningDots, v => _s.Appearance.LauncherRunningDots = v);
         ToggleRow(page, "Hide for fullscreen apps", "Hides the bar while a game or video is fullscreen on this screen.",
             s => s.AutoHideOnFullscreen, v => _s.AutoHideOnFullscreen = v);
 
@@ -218,6 +222,10 @@ public sealed partial class SettingsWindow
             s => s.WeatherShowForecast, v => _s.WeatherShowForecast = v);
         var key = InfoRow(page, "Tomorrow.io API key", "Set it in the TOMORROW_API_KEY environment variable. The key itself is never shown here.");
         _syncs.Add(() => key.Text = HasValue("TOMORROW_API_KEY") || _s.WeatherApiKey.Length > 0 ? "Set" : "Not set: weather cannot load");
+
+        Section(page, "Sensors");
+        SliderRow(page, "Refresh every (seconds)", "How often CPU, RAM, GPU, network and temperatures update. Longer uses less power.",
+            1, 10, 1, s => s.MetricsRefreshSeconds, v => _s.MetricsRefreshSeconds = (int)v);
 
         Section(page, "Warning colours");
         void Levels(string what, string unit, double max, Func<MetricAlerts, double> warn, Action<double> setWarn,
@@ -775,7 +783,8 @@ public sealed partial class SettingsWindow
                         DefaultButton = ContentDialogButton.Close,
                     };
                     if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-                    ProfileService.Delete(name);
+                    if (ProfileService.Delete(name) is string deleteError)
+                        ShowStatus(InfoBarSeverity.Error, $"Profile \"{name}\" not deleted", deleteError);
                     Refresh();
                 };
                 var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -849,9 +858,11 @@ public sealed partial class SettingsWindow
         var bad = imported.WorldClockZones.Where(id => !TimeZoneInfo.TryFindSystemTimeZoneById(id, out _)).ToList();
         imported.WorldClockZones.RemoveAll(bad.Contains);
 
-        // Exported files carry no secrets: keep this PC's.
-        if (imported.WeatherApiKey.Length == 0) imported.WeatherApiKey = _s.WeatherApiKey;
-        if (imported.BambuSerial.Length == 0) imported.BambuSerial = _s.BambuSerial;
+        // Always keep this PC's secrets and printer address: a shared file must not point the
+        // printer connection (and its access code) at another host. Same rule as ProfileService.Apply.
+        imported.WeatherApiKey = _s.WeatherApiKey;
+        imported.BambuSerial = _s.BambuSerial;
+        imported.BambuPrinterIp = _s.BambuPrinterIp;
 
         FlushSave();
         string? backup = BackupSettings();

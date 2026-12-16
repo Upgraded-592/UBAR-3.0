@@ -244,6 +244,7 @@ public sealed class GeneralSettings
     public bool AutoHideOnFullscreen { get; set; } = true;
     public int BarHeightDip { get; set; } = 60;
     public bool ShowClockSeconds { get; set; } = true;
+    public int MetricsRefreshSeconds { get; set; } = 2; // CPU, RAM, GPU, network and temperature polling
     public string Theme { get; set; } = "System"; // System, Light, Dark
 
     // Weather module settings
@@ -314,6 +315,8 @@ public sealed class AppearanceSettings
     public double BarPaddingX { get; set; } = 20;
     public double ZoneSpacing { get; set; } = 16;
     public double CenterSpacing { get; set; } = 8;
+    public bool GroupSeparators { get; set; } = false;     // thin line between system, status, time and other module groups
+    public bool LauncherRunningDots { get; set; } = false; // dot under a launcher whose program is running
 
     /// <summary>Clamps out-of-range numbers and resets unparsable colours, so a bad edit never breaks the bar.</summary>
     public void Normalize()

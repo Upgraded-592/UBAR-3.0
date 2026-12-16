@@ -64,7 +64,11 @@ public sealed class DiskModule : IUbarModule
             double? busy = await Task.Run(ReadActivity);
             _icon.Opacity = busy is > 5 ? 1.0 : 0.5; // lit while the disk is working
         }
-        catch (IOException) { _text.Text = "--"; }
+        catch (Exception ex) // async void: anything escaping here would reach the crash handler
+        {
+            _text.Text = "--";
+            Logger.Log($"[DiskModule] {ex.GetType().Name}: {ex.Message}");
+        }
         finally { _busy = false; }
     }
 

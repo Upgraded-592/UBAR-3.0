@@ -18,9 +18,7 @@ namespace Ubar3;
 
 public sealed partial class MainPage : Page
 {
-    private bool _isHiddenForFullscreen;
     private IntPtr _barHwnd = IntPtr.Zero;
-    private readonly DispatcherTimer _fullscreenTimer;
     private bool _isBuildingModules;
     private readonly List<LauncherApp> _launcherApps = new();
 
@@ -51,13 +49,11 @@ public sealed partial class MainPage : Page
 
         App.Modules.LayoutChanged += BuildModules;
         BuildModules();
-
-        _fullscreenTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _fullscreenTimer.Tick += (s, e) => CheckFullscreenAndToggleBar();
-        _fullscreenTimer.Start();
     }
 
     // Bar-level appearance tokens (the XAML values are only the initial look); re-run on every settings change.
+    private bool? _separatorsShown;
+
     private void ApplyBarAppearance()
     {
         var a = UiTokens.Current;
@@ -68,6 +64,8 @@ public sealed partial class MainPage : Page
         LeftSlot.Spacing = a.ZoneSpacing;
         RightSlot.Spacing = a.ZoneSpacing;
         CenterSlot.Spacing = a.CenterSpacing;
+        if (_separatorsShown is bool shown && shown != a.GroupSeparators) BuildModules(); // separators are built with the layout
+        _separatorsShown = a.GroupSeparators;
         RequestedTheme = UiTokens.General.Theme switch
         {
             "Light" => ElementTheme.Light,
@@ -75,6 +73,17 @@ public sealed partial class MainPage : Page
             _ => ElementTheme.Default,
         };
     }
+
+    // Modules that belong together; with GroupSeparators on, a line goes between neighbours of different groups.
+    private static int GroupOf(string id) => id switch
+    {
+        "launcher" or "appswitcher" or "activeapp" => 0,
+        "cpu" or "ram" or "gpu" or "vram" or "cputemp" or "gputemp" or "network" or "disk" => 1,
+        "volume" or "mic" or "privacy" or "bluetooth" or "wifi" or "battery" or "powermode" => 2,
+        "clock" or "calendar" or "weather" or "focus" => 3,
+        "music" => 4,
+        _ => 5,
+    };
 
     private void BuildModules()
     {
@@ -95,6 +104,7 @@ public sealed partial class MainPage : Page
             RightSlot.Children.Clear();
             Logger.Log($"[{DateTime.Now:HH:mm:ss.fff}] BuildModules panels cleared");
 
+            var lastGroup = new Dictionary<Panel, int>();
             foreach (var slot in sorted)
             {
                 var view = WrapModuleForLayout(slot);
@@ -106,6 +116,16 @@ public sealed partial class MainPage : Page
                     ModuleAlignment.Center => CenterSlot,
                     _ => RightSlot,
                 };
+                int group = GroupOf(slot.Module.Id);
+                if (UiTokens.Current.GroupSeparators && panel.Children.Count > 0 && lastGroup.TryGetValue(panel, out var prev) && prev != group)
+                    panel.Children.Add(new Border
+                    {
+                        BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SystemControlBackgroundChromeMediumLowBrush"],
+                        BorderThickness = new Thickness(1, 0, 0, 0),
+                        Height = 20,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    });
+                lastGroup[panel] = group;
                 panel.Children.Add(view);
                 Logger.Log($"[{DateTime.Now:HH:mm:ss.fff}] BuildModules Added {slot.Module.Id} to {panel.Name}, panel children={panel.Children.Count}");
             }
@@ -719,38 +739,4 @@ var panel = new StackPanel { Spacing = 12, Width = 1500, Margin = new Thickness(
         await tcs.Task;
     }
 
-    private void CheckFullscreenAndToggleBar()
-    {
-        try
-        {
-            IntPtr fgHwnd = Win32Interop.GetForegroundWindow();
-            if (fgHwnd == IntPtr.Zero || fgHwnd == _barHwnd) { SetBarHidden(false); return; }
-
-            if (!Win32Interop.GetWindowRect(fgHwnd, out Win32Interop.RECT fgRect)) { SetBarHidden(false); return; }
-
-            IntPtr monitor = Win32Interop.MonitorFromWindow(fgHwnd, Win32Interop.MONITOR_DEFAULTTONEAREST);
-            if (monitor == IntPtr.Zero) { SetBarHidden(false); return; }
-
-            var mi = new Win32Interop.MONITORINFO { cbSize = Marshal.SizeOf<Win32Interop.MONITORINFO>() };
-            if (!Win32Interop.GetMonitorInfo(monitor, ref mi)) { SetBarHidden(false); return; }
-
-            bool fs = fgRect.Left <= mi.rcMonitor.Left && fgRect.Top <= mi.rcMonitor.Top
-                   && fgRect.Right >= mi.rcMonitor.Right && fgRect.Bottom >= mi.rcMonitor.Bottom;
-            SetBarHidden(fs);
-        }
-        catch (Exception ex) { Logger.Log($"[{DateTime.Now:HH:mm:ss.fff}] CheckFullscreen error: {ex.Message}"); }
-    }
-
-    private void SetBarHidden(bool hide)
-    {
-        if (hide == _isHiddenForFullscreen) return;
-        _isHiddenForFullscreen = hide;
-        if (_barHwnd == IntPtr.Zero) return;
-        if (hide)
-            Win32Interop.SetWindowPos(_barHwnd, IntPtr.Zero, 0, 0, 0, 0,
-                Win32Interop.SWP_NOMOVE | Win32Interop.SWP_NOSIZE | Win32Interop.SWP_NOZORDER | Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_HIDEWINDOW);
-        else
-            Win32Interop.SetWindowPos(_barHwnd, IntPtr.Zero, 0, 0, 0, 0,
-                Win32Interop.SWP_NOMOVE | Win32Interop.SWP_NOSIZE | Win32Interop.SWP_NOZORDER | Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_SHOWWINDOW | Win32Interop.SWP_NOOWNERZORDER);
-    }
 }

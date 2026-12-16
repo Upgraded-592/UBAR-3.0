@@ -114,13 +114,16 @@ public sealed class HardwareMonitoringService : IMetricsService
         GetSystemTimes(out _prevIdle, out _prevKernel, out _prevUser);
 
         _timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
-        _timer.Interval = TimeSpan.FromSeconds(2); // 2s for hardware polling
+        _timer.Interval = RefreshInterval();
+        UiTokens.Changed += () => _timer.Interval = RefreshInterval();
         _timer.Tick += OnTick;
 
         // Initialize WMI queries
         InitializeWmi();
         InitializeGpuCounters();
     }
+
+    private static TimeSpan RefreshInterval() => TimeSpan.FromSeconds(Math.Clamp(UiTokens.General.MetricsRefreshSeconds, 1, 10));
 
     private void InitializeWmi()
     {
@@ -264,7 +267,7 @@ public sealed class HardwareMonitoringService : IMetricsService
                     NetDownBytesPerSec: _netDown,
                     NetUpBytesPerSec: _netUp
                 );
-                _extendedHandlers.Invoke(extendedMetrics);
+                _extendedHandlers?.Invoke(extendedMetrics); // the last subscriber may leave during the awaits above
             }
         }
         catch (Exception ex)

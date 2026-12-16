@@ -47,10 +47,12 @@ internal static class ModuleUi
             ShouldConstrainToRootBounds = false, // the bar window is one row tall; draw the panel in its own window
         };
         Action<ExtendedSystemMetrics> update = m => body.Text = details(m);
-        flyout.Opened += (_, _) => monitor.SubscribeExtended(update);
-        flyout.Closed += (_, _) => monitor.UnsubscribeExtended(update);
+        bool subscribed = false; // Subscribe counts calls, so keep it to one per open panel
+        flyout.Opened += (_, _) => { if (!subscribed) { subscribed = true; monitor.SubscribeExtended(update); } };
+        flyout.Closed += (_, _) => { if (subscribed) { subscribed = false; monitor.UnsubscribeExtended(update); } };
         host.Tapped += (_, e) =>
         {
+            if (flyout.IsOpen) { flyout.Hide(); e.Handled = true; return; }
             body.Text = "Reading…";
             flyout.ShowAt(host);
             e.Handled = true;

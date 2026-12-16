@@ -23,11 +23,11 @@ public sealed class NetworkModule : IUbarModule
         ModuleUi.AttachDetails(host, _monitor, "Network", m =>
             $"Download: {FormatRate(m.NetDownBytesPerSec)}\nUpload: {FormatRate(m.NetUpBytesPerSec)}\n"
             + $"Peak: ↓ {FormatRate(_peakDown)}  ↑ {FormatRate(_peakUp)}\n"
-            + $"Since UBAR started: ↓ {FormatBytes(_totalDown)}  ↑ {FormatBytes(_totalUp)}");
+            + $"While shown on the bar: ↓ {FormatBytes(_totalDown)}  ↑ {FormatBytes(_totalUp)}");
         return host;
     }
 
-    public void OnEnabled() => _monitor?.SubscribeExtended(OnTick);
+    public void OnEnabled() { _lastTick = Environment.TickCount64; _monitor?.SubscribeExtended(OnTick); } // no made-up seconds after a pause
     public void OnDisabled() => _monitor?.UnsubscribeExtended(OnTick);
     public void Dispose() { }
 

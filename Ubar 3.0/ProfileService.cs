@@ -36,6 +36,10 @@ internal static class ProfileService
         if (name.Length > 40) return "Use 40 characters or fewer.";
         if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.StartsWith('.'))
             return "Names cannot contain \\ / : * ? \" < > | or start with a dot.";
+        if (name.Equals(UndoName, StringComparison.OrdinalIgnoreCase))
+            return $"\"{UndoName}\" is kept for undo. Choose another name.";
+        if (System.Text.RegularExpressions.Regex.IsMatch(name, @"^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\..*)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            return "That name is reserved by Windows. Choose another name.";
         return null;
     }
 
@@ -54,7 +58,12 @@ internal static class ProfileService
         File.WriteAllText(PathFor(name), node.ToJsonString(Indented));
     }
 
-    public static void Delete(string name) => File.Delete(PathFor(name));
+    /// <summary>Returns an error message, or null on success.</summary>
+    public static string? Delete(string name)
+    {
+        try { File.Delete(PathFor(name)); return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ex.Message; }
+    }
 
     /// <summary>Switches to a profile: settings and layout apply live. Returns an error message, or null on success.</summary>
     public static string? Apply(string name)
@@ -79,13 +88,22 @@ internal static class ProfileService
         }
 
         var current = SettingsStore.LoadGeneralSettings();
-        if (!name.Trim().Equals(UndoName, StringComparison.OrdinalIgnoreCase)) Save(UndoName, current);
         general.WeatherApiKey = current.WeatherApiKey;
         general.BambuSerial = current.BambuSerial;
         general.BambuPrinterIp = current.BambuPrinterIp;
 
         if (!SettingsStore.SaveGeneralSettings(general)) // the settings file watcher applies it to the bar
             return $"{SettingsStore.GeneralSettingsPath} is locked or read-only.";
+        // Undo snapshot only after the new settings saved, so a failed switch keeps the previous undo point.
+        // The layout file still holds the old layout here; ApplyLayout below replaces it.
+        if (!name.Trim().Equals(UndoName, StringComparison.OrdinalIgnoreCase))
+        {
+            try { Save(UndoName, current); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Logger.Log($"[ProfileService] Undo snapshot not saved: {ex.GetType().Name}");
+            }
+        }
         if (layout is { Count: > 0 }) App.Modules.ApplyLayout(layout);
         Logger.Log($"[ProfileService] Switched to profile '{name}'");
         return null;

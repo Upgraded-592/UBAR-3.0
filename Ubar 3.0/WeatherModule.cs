@@ -138,7 +138,7 @@ public sealed class WeatherModule : IUbarModule
             }
 
             string units = _settings.WeatherUnits == "imperial" ? "imperial" : "metric";
-            string url = $"https://api.tomorrow.io/v4/weather/realtime?location={query}&apikey={apiKey}&units={units}";
+            string url = $"https://api.tomorrow.io/v4/weather/realtime?location={query}&apikey={Uri.EscapeDataString(apiKey)}&units={units}";
 
             var response = await _http.GetStringAsync(url);
             using var doc = JsonDocument.Parse(response);
@@ -180,7 +180,7 @@ public sealed class WeatherModule : IUbarModule
         try
         {
             var json = await _http.GetStringAsync(
-                $"https://api.tomorrow.io/v4/weather/forecast?location={query}&timesteps=1d&apikey={apiKey}&units={units}");
+                $"https://api.tomorrow.io/v4/weather/forecast?location={query}&timesteps=1d&apikey={Uri.EscapeDataString(apiKey)}&units={units}");
             using var doc = JsonDocument.Parse(json);
             var lines = new List<string>();
             foreach (var day in doc.RootElement.GetProperty("timelines").GetProperty("daily").EnumerateArray().Take(3))
@@ -193,7 +193,7 @@ public sealed class WeatherModule : IUbarModule
             }
             return lines.Count == 0 ? "" : "\n\n" + string.Join("\n", lines);
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException or TaskCanceledException or FormatException)
         {
             Logger.Log($"[WeatherModule] Forecast failed: {ex.GetType().Name}");
             return "";
