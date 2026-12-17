@@ -4016,6 +4016,7 @@ function parseTtmlTime(value) {
   }
 
   let lastSyncFrame = 0;
+  let lastLineKey = "";
   function updateSync() {
     if (!isOpen) return;
     const fpsCap = Number(S("fpsCap"));
@@ -4057,11 +4058,21 @@ function parseTtmlTime(value) {
         }
       }
 
+      // Duets: an earlier line whose words are still being sung stays active, not past.
+      // shortcut: only checks the 8 lines before the active one; enough for real overlaps.
+      const stillSinging = new Set();
+      for (let i = activeIdx - 1; i >= 0 && i >= activeIdx - 8; i--) {
+        if ((lines[i]._endMs ??= lineEndMs(lines[i]) ?? -Infinity) > progressMs) stillSinging.add(i);
+      }
+      const lineKey = `${activeIdx}:${[...stillSinging]}`;
+      const linesChanged = activeIdx !== lastActiveLineIndex || lineKey !== lastLineKey;
+      lastLineKey = lineKey;
+
       const lineEls = scrollEl.children;
-      if (activeIdx !== lastActiveLineIndex) {
+      if (linesChanged) {
         for (let i = 0; i < lineEls.length; i++) {
           const el = lineEls[i];
-          if (i === activeIdx) {
+          if (i === activeIdx || stillSinging.has(i)) {
             el.classList.add("active");
             el.classList.remove("past");
           } else if (i < activeIdx) {
@@ -4073,9 +4084,9 @@ function parseTtmlTime(value) {
         }
       }
 
-      if (activeIdx !== lastActiveLineIndex) {
+      if (linesChanged) {
         for (let i = 0; i < lineEls.length; i++) {
-          if (i < activeIdx) {
+          if (i < activeIdx && !stillSinging.has(i)) {
             // Drop finished fill-forwards animations (and the letter glow filters they hold)
             // on past lines; the .sung CSS state looks the same without the per-letter cost.
             if (S("cancelPast")) allWords(lines[i]).forEach((w) => {
@@ -4097,10 +4108,10 @@ function parseTtmlTime(value) {
         }
       }
       if (currentLyrics.type === "syllable" && activeIdx !== lastActiveLineIndex && activeIdx >= 0) {
-        for (let lookahead = 0, ahead = S("lookahead"); lookahead <= ahead; lookahead++) {
-          const targetLine = lines[activeIdx + lookahead];
-          if (!targetLine) break;
-          allWords(targetLine).forEach((w) => {
+        // Overlapping duet lines first (needed after a seek), then the lines ahead.
+        const targets = [...stillSinging].map((i) => lines[i]);
+        for (let k = 0, ahead = S("lookahead"); k <= ahead && lines[activeIdx + k]; k++) targets.push(lines[activeIdx + k]);
+        targets.forEach((targetLine) => allWords(targetLine).forEach((w) => {
             if (w._played) return;
             createLetterAnimations(w);
             w._played = true;
@@ -4121,8 +4132,7 @@ function parseTtmlTime(value) {
                 else anim.pause();
               });
             }
-          });
-        }
+          }));
       }
 
       if (activeIdx !== lastActiveLineIndex) {
