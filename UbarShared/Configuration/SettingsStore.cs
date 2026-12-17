@@ -31,6 +31,12 @@ public static class SettingsStore
 
     private static string ResolveStatePath()
     {
+        // Dev/test override: lets a dev build run with its own settings, apart from an installed UBAR.
+        if (Environment.GetEnvironmentVariable("UBAR_STATE_DIR") is { Length: > 0 } overrideDir)
+        {
+            Directory.CreateDirectory(overrideDir);
+            return overrideDir;
+        }
         try
         {
             return ApplicationData.Current.LocalFolder.Path;
