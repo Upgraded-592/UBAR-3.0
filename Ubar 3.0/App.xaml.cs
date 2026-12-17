@@ -96,6 +96,14 @@ public partial class App : Application
         Modules.RegisterModule(new MusicModule());
         Modules.RegisterModule(new BluetoothModule());
         Modules.RegisterModule(new WifiModule());
+        Modules.RegisterModule(new NetworkModule());
+        Modules.RegisterModule(new VolumeModule());
+        Modules.RegisterModule(new MicModule());
+        Modules.RegisterModule(new PrivacyModule());
+        Modules.RegisterModule(new DiskModule());
+        Modules.RegisterModule(new FocusTimerModule());
+        Modules.RegisterModule(new PowerModeModule());
+        Modules.RegisterModule(new BambuModule());
         Modules.RegisterModule(new ExitModule());
 
         // 6. Initialize (creates views, enables visible modules)
