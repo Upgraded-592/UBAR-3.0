@@ -66,6 +66,8 @@ internal static class CertPins
     private static void Write(string file, Dictionary<string, string> pins)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        File.WriteAllLines(file, pins.Select(p => $"{p.Key} {p.Value}"));
+        // Temp file then replace: a crash mid-write must not leave an empty file, which would silently re-trust on first use.
+        File.WriteAllLines(file + ".tmp", pins.Select(p => $"{p.Key} {p.Value}"));
+        File.Move(file + ".tmp", file, overwrite: true);
     }
 }
