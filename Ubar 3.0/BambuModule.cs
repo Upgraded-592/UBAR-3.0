@@ -77,6 +77,11 @@ public sealed class BambuModule : IUbarModule
             case "OFFLINE":
                 Show("Offline", "Printer unreachable (retrying every 30 s)", Gray);
                 break;
+            case "CERT_CHANGED":
+                Show("Check printer", "The printer's security certificate changed, so UBAR did not send the access code. "
+                    + "If you reset or replaced the printer, use Settings > Modules > 3D printer > Trust printer again.",
+                    new SolidColorBrush(Microsoft.UI.Colors.OrangeRed));
+                break;
             case "RUNNING" or "PREPARE":
                 Show($"{st.Percent}% · {FormatMinutes(st.RemainingMinutes)}", $"Printing {st.Percent}%, {FormatMinutes(st.RemainingMinutes)} left{job}\n{temps}{err}", Primary);
                 break;

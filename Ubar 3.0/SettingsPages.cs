@@ -250,6 +250,15 @@ public sealed partial class SettingsWindow
         PasswordRow(page, "Printer serial number", "Serial number of the printer. Hidden on screen. Applies when UBAR restarts. "
             + "The access code is kept in Windows Credential Manager, not here.",
             s => s.BambuSerial, v => _s.BambuSerial = v.Trim());
+        ActionRow(page, "Trust printer again", "UBAR remembers the printer's security certificate from the first connection and "
+            + "refuses a different one, so nobody on the network can pose as the printer. After a printer reset or replacement, "
+            + "click this so the next connection trusts its new certificate.", "Trust again", () =>
+            {
+                bool forgot = CertPins.Forget(BambuMqtt.PinFile, _s.BambuSerial);
+                ShowStatus(InfoBarSeverity.Success, forgot ? "Printer certificate forgotten" : "No certificate was remembered",
+                    forgot ? "The next connection, within 30 seconds, remembers the printer's current certificate." : "");
+                return System.Threading.Tasks.Task.CompletedTask;
+            });
 
         return Scroll(page);
     }

@@ -41,12 +41,24 @@ public sealed class BambuMqtt : IDisposable
         {
             try { await SessionAsync(ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (CertificateChangedException)
+            {
+                Logger.Log($"[BambuMqtt] {_ip}: printer certificate differs from the pinned one; access code not sent");
+                StatusChanged?.Invoke(new BambuStatus(false, "CERT_CHANGED", 0, 0, 0, 0, "", null));
+                try { await Task.Delay(TimeSpan.FromSeconds(30), ct); } catch (OperationCanceledException) { return; }
+                continue;
+            }
             catch (Exception ex) { Logger.Log($"[BambuMqtt] {_ip}: {ex.GetType().Name}: {ex.Message}"); }
 
             StatusChanged?.Invoke(Offline);
             try { await Task.Delay(TimeSpan.FromSeconds(30), ct); } catch (OperationCanceledException) { return; }
         }
     }
+
+    /// <summary>Pinned printer certificates; kept out of settings so exports and profiles never carry them.</summary>
+    public static string PinFile => Path.Combine(UbarShared.Configuration.SettingsStore.GetLocalStatePath(), "printer_cert_pins.txt");
+
+    private sealed class CertificateChangedException : Exception { }
 
     private BambuStatus Offline => new(false, "OFFLINE", 0, 0, 0, 0, "", null);
 
@@ -59,17 +71,34 @@ public sealed class BambuMqtt : IDisposable
             await tcp.ConnectAsync(_ip, 8883, connectCts.Token);
         }
 
-        // Bambu printers present a certificate from Bambu's private CA, so the normal chain
-        // check fails. Accept it only if its subject CN is this printer's serial number.
-        using var ssl = new SslStream(tcp.GetStream(), false, (_, cert, _, errors) =>
-            errors == SslPolicyErrors.None ||
-            (cert is X509Certificate2 c && c.GetNameInfo(X509NameType.SimpleName, false) == _serial));
-        await ssl.AuthenticateAsClientAsync(_serial);
+        // Bambu printers present a certificate from Bambu's private CA, so the normal chain check
+        // fails and a matching CN alone is forgeable (the serial is not secret). So: the CN must be
+        // this printer's serial AND the certificate must match the one pinned on first connection.
+        // A different certificate ends the handshake before the access code is sent.
+        string? firstUseHash = null;
+        bool changed = false;
+        using var ssl = new SslStream(tcp.GetStream(), false, (_, cert, _, _) =>
+        {
+            switch (CertPins.CheckServerCert(cert, _serial, PinFile, _serial, out string hash))
+            {
+                case CertPins.Result.Match: return true;
+                case CertPins.Result.FirstUse: firstUseHash = hash; return true;
+                case CertPins.Result.Changed: changed = true; return false;
+                default: return false; // CN is not this printer's serial
+            }
+        });
+        try { await ssl.AuthenticateAsClientAsync(_serial); }
+        catch (System.Security.Authentication.AuthenticationException) when (changed) { throw new CertificateChangedException(); }
 
         await ssl.WriteAsync(Connect($"ubar-{Environment.ProcessId}", "bblp", _accessCode), ct);
         var (type, body) = await ReadPacketAsync(ssl, ct);
         if (type != 2 || body.Length < 2 || body[1] != 0)
             throw new IOException(body.Length >= 2 && body[1] == 5 ? "access code rejected" : $"CONNACK failed (type {type})");
+        if (firstUseHash != null)
+        {
+            CertPins.Save(PinFile, _serial, firstUseHash); // the printer accepted the access code: pin this certificate
+            Logger.Log($"[BambuMqtt] {_ip}: pinned printer certificate");
+        }
 
         await ssl.WriteAsync(Subscribe(1, $"device/{_serial}/report"), ct);
         await ssl.WriteAsync(Publish($"device/{_serial}/request", """{"pushing":{"sequence_id":"0","command":"pushall"}}"""), ct);
