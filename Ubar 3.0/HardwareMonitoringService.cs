@@ -98,6 +98,7 @@ public sealed class HardwareMonitoringService : IMetricsService
     private bool _gpuUsageQueryBroken;
     private bool _gpuMemoryQueryBroken;
     private bool _acpiTempBroken;
+    private bool _readingSensors; // UI thread only
 
     private enum GpuVendor
     {
@@ -251,23 +252,32 @@ public sealed class HardwareMonitoringService : IMetricsService
             var basicMetrics = new SystemMetrics(cpuUsage, ramUsage);
             _basicHandlers?.Invoke(basicMetrics);
 
-            if (_extendedHandlers != null)
+            // Skip while the previous slow read is still running, so reads never pile up at short intervals.
+            if (_extendedHandlers != null && !_readingSensors)
             {
-                UpdateNetworkRates();
-                var extendedMetrics = new ExtendedSystemMetrics(
-                    CpuUsage: cpuUsage,
-                    RamUsage: ramUsage,
-                    BatteryPercent: await GetBatteryPercentAsync(),
-                    BatteryStatus: await GetBatteryStatusAsync(),
-                    CpuTemperatureCelsius: await Task.Run(GetCpuTemperature),
-                    GpuTemperatureCelsius: GetGpuTemperature(),
-                    GpuUsagePercent: GetGpuUsage(),
-                    GpuMemoryUsagePercent: GetGpuMemoryUsage(),
-                    GpuName: GetGpuName(),
-                    NetDownBytesPerSec: _netDown,
-                    NetUpBytesPerSec: _netUp
-                );
-                _extendedHandlers?.Invoke(extendedMetrics); // the last subscriber may leave during the awaits above
+                _readingSensors = true;
+                try
+                {
+                    UpdateNetworkRates();
+                    // The GPU engine WMI query alone takes ~0.4 s: read every slow sensor off the UI thread.
+                    var (cpuTemp, gpuTemp, gpuUsage, gpuMemory) = await Task.Run(() =>
+                        (GetCpuTemperature(), GetGpuTemperature(), GetGpuUsage(), GetGpuMemoryUsage()));
+                    var extendedMetrics = new ExtendedSystemMetrics(
+                        CpuUsage: cpuUsage,
+                        RamUsage: ramUsage,
+                        BatteryPercent: await GetBatteryPercentAsync(),
+                        BatteryStatus: await GetBatteryStatusAsync(),
+                        CpuTemperatureCelsius: cpuTemp,
+                        GpuTemperatureCelsius: gpuTemp,
+                        GpuUsagePercent: gpuUsage,
+                        GpuMemoryUsagePercent: gpuMemory,
+                        GpuName: GetGpuName(),
+                        NetDownBytesPerSec: _netDown,
+                        NetUpBytesPerSec: _netUp
+                    );
+                    _extendedHandlers?.Invoke(extendedMetrics); // the last subscriber may leave during the awaits above
+                }
+                finally { _readingSensors = false; }
             }
         }
         catch (Exception ex)
