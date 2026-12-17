@@ -81,9 +81,31 @@
   let lyricsRequestId = 0;
   let lastSyncProgressMs = null;
 
+  // Syllables joined into whole words (isPartOfWord chains), timed first start to last end.
+  function mergeSyllables(words) {
+    const out = [];
+    let joinNext = false;
+    for (const w of words) {
+      const prev = out[out.length - 1];
+      if (joinNext && prev) {
+        prev.text += w.text;
+        prev.endTimeMs = Math.max(prev.endTimeMs ?? 0, w.endTimeMs ?? w.startTimeMs);
+      } else {
+        out.push({ text: w.text, startTimeMs: w.startTimeMs, endTimeMs: w.endTimeMs });
+      }
+      joinNext = Boolean(w.isPartOfWord);
+      out[out.length - 1].isPartOfWord = false;
+    }
+    return out;
+  }
+
+  // The words actually shown: merged per whole word when that setting is on (cached per line part).
+  const shownWords = (part) =>
+    (S("mergeSyllables") ? (part._merged ??= mergeSyllables(part.words || [])) : part.words) || [];
+
   // A line's lead words plus its background-vocal words (if any).
   const allWords = (line) =>
-    line.bg?.words?.length ? [...(line.words || []), ...line.bg.words] : line.words || [];
+    line.bg?.words?.length ? [...shownWords(line), ...shownWords(line.bg)] : shownWords(line);
 
   // Background-vocal rows rendered for the current lyrics: { el, startTimeMs, endTimeMs, open }.
   let bgRows = [];
@@ -404,6 +426,10 @@
             ]),
           ]),
           section("Words", "Word-by-word (syllable) lyrics.", [
+            toggle("mergeSyllables", "Merge syllables into whole words", false, {
+              desc: "Each word fills and lifts as one piece instead of syllable by syllable. Held-word effects use the whole word's length.",
+              ...render,
+            }),
             range("wordLift", "Lift while sung", 3.69, 0, 12, 0.01, { fmt: fmtPx, ...render }),
             range("wordSettleMs", "Lift and settle time", 180, 20, 800, 10, { fmt: fmtMs, ...render }),
             range("singingScale", "Current word size", 1.03, 0.9, 1.3, 0.01, { fmt: fmtX, vars: cssVar("--ul-singing-scale") }),
@@ -528,7 +554,7 @@
           range("panelGap", "Gap between panel and lyrics", 48, 0, 160, 4, { fmt: fmtPx, vars: cssVar("--ul-main-gap", "px") }),
           range("lyricsHeight", "Lyrics area height", 78, 40, 100, 1, { fmt: (v) => `${v}% of window`, vars: cssVar("--ul-lyrics-h", "vh") }),
           section("Track panel", "Cover, title and controls on the left.", [
-            toggle("showPanel", "Show track panel", true, hide("ul-hide-panel")),
+            toggle("showPanel", "Show track panel", true, { ...hide("ul-hide-panel"), onChange: () => placePanelActions() }),
             range("panelWidth", "Panel width", 380, 260, 640, 10, { fmt: fmtPx, vars: cssVar("--ul-panel-w", "px") }),
             section("Cover", "Album cover.", [
               toggle("showCover", "Show cover", true, hide("ul-hide-cover")),
@@ -776,6 +802,15 @@
 
   function applyAllSettings() {
     Object.values(SETTING_DEFS).forEach(applySetting);
+    placePanelActions();
+  }
+
+  // Settings and Refresh live in the track panel; with the panel hidden they go to the top bar.
+  function placePanelActions() {
+    const actions = overlayEl?.querySelector(".ul-panel-actions");
+    if (!actions) return;
+    if (S("showPanel")) overlayEl.querySelector(".ul-track-panel").appendChild(actions);
+    else overlayEl.querySelector(".ul-actions").prepend(actions);
   }
 
   const pendingSettingEffects = new Set();
@@ -997,6 +1032,7 @@
     ["beatBgStrength", "Background", "Background beat strength"],
     ["fontSize", "Text"],
     ["bgVocals", "Background vocals"],
+    ["mergeSyllables", "Words"],
     ["autoScroll", "Scrolling"],
     ["reduceMotion", "Performance"],
   ];
@@ -1373,6 +1409,18 @@
         display: flex;
         align-items: center;
         gap: 10px;
+      }
+
+      /* Settings + Refresh under the sliders; moved to the top bar when the panel is hidden. */
+      .ul-panel-actions {
+        display: flex;
+        gap: 10px;
+        width: 100%;
+        max-width: var(--ul-cover-size, 340px);
+      }
+      .ul-track-panel .ul-panel-actions .ul-btn {
+        flex: 1;
+        justify-content: center;
       }
 
       .ul-timing-wrap {
@@ -2314,8 +2362,6 @@
           <span class="ul-badge" id="ul-sync-badge" data-state="idle">Ready</span>
         </div>
         <div class="ul-actions">
-          <button class="ul-btn" id="ul-open-settings"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v1.8M8 12.7v1.8M14.5 8h-1.8M3.3 8H1.5M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3M12.6 12.6l-1.3-1.3M4.7 4.7 3.4 3.4" stroke-linecap="round"/></svg>Settings</button>
-          <button class="ul-btn" id="ul-refresh-lyrics"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3.2h-3.2"/></svg>Refresh</button>
           <button class="ul-btn ul-icon-only" id="ul-close-overlay" title="Close (Esc)" aria-label="Close lyrics"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
         </div>
       </div>
@@ -2341,6 +2387,10 @@
             <input type="range" id="ul-beat-slider" min="0" max="100" step="5" />
             <span id="ul-beat-val">60%</span>
           </label>
+          <div class="ul-panel-actions">
+            <button class="ul-btn" id="ul-open-settings"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v1.8M8 12.7v1.8M14.5 8h-1.8M3.3 8H1.5M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3M12.6 12.6l-1.3-1.3M4.7 4.7 3.4 3.4" stroke-linecap="round"/></svg>Settings</button>
+            <button class="ul-btn" id="ul-refresh-lyrics"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3.2h-3.2"/></svg>Refresh</button>
+          </div>
         </div>
         <div class="ul-lyrics-scroll" id="ul-lyrics-scroll"></div>
       </div>
@@ -3896,12 +3946,13 @@ function parseTtmlTime(value) {
       }
 
       if (currentLyrics.type === "syllable" && Array.isArray(line.words)) {
-        appendWordSpans(lineEl, line.words, findTitleSyllables(line.words, titleTokens));
+        const words = shownWords(line);
+        appendWordSpans(lineEl, words, findTitleSyllables(words, titleTokens));
         // Background vocals: a smaller row that pops out of this line while sung.
         if (S("bgVocals") && line.bg?.words?.length) {
           const bgEl = document.createElement("div");
           bgEl.className = "ul-bg";
-          appendWordSpans(bgEl, line.bg.words, new Set());
+          appendWordSpans(bgEl, shownWords(line.bg), new Set());
           lineEl.appendChild(bgEl);
           bgRows.push({ el: bgEl, startTimeMs: line.bg.startTimeMs, endTimeMs: line.bg.endTimeMs, open: false });
         }
