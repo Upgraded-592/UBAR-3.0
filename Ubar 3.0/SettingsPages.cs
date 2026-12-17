@@ -87,9 +87,13 @@ public sealed partial class SettingsWindow
         ShowPage("appearance");
 
         UiTokens.Changed += OnTokensChanged;
+        ProfileService.Applying += FlushSave;          // pending edits land before the switch, not over it
+        ProfileService.Applied += OnProfileApplied;
         Closed += (_, _) =>
         {
             UiTokens.Changed -= OnTokensChanged;
+            ProfileService.Applying -= FlushSave;
+            ProfileService.Applied -= OnProfileApplied;
             FlushSave();
         };
 
@@ -710,6 +714,17 @@ public sealed partial class SettingsWindow
         {
             _syncing = false;
         }
+    }
+
+    // A profile was just applied (from here or the bar menu): reload now rather than after the file
+    // watcher's delay, so an edit in that gap changes the new settings instead of saving the old ones.
+    private void OnProfileApplied()
+    {
+        _saveTimer?.Stop();
+        _dirty = false;
+        _s = SettingsStore.LoadGeneralSettings();
+        Sync();
+        ApplyWindowTheme();
     }
 
     // The settings file changed (our own save, or an edit outside this window): follow it unless we have unsaved edits.

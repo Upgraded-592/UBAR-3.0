@@ -65,9 +65,13 @@ internal static class ProfileService
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ex.Message; }
     }
 
+    /// <summary>Raised before a switch reads the current settings, and after it saved the new ones.</summary>
+    public static event Action? Applying, Applied;
+
     /// <summary>Switches to a profile: settings and layout apply live. Returns an error message, or null on success.</summary>
     public static string? Apply(string name)
     {
+        Applying?.Invoke();
         string path = PathFor(name);
         if (!File.Exists(path)) return $"Profile \"{name}\" no longer exists.";
         if (new FileInfo(path).Length > MaxBytes) return "The profile file is larger than 1 MB.";
@@ -94,6 +98,7 @@ internal static class ProfileService
 
         if (!SettingsStore.SaveGeneralSettings(general)) // the settings file watcher applies it to the bar
             return $"{SettingsStore.GeneralSettingsPath} is locked or read-only.";
+        Applied?.Invoke();
         // Undo snapshot only after the new settings saved, so a failed switch keeps the previous undo point.
         // The layout file still holds the old layout here; ApplyLayout below replaces it.
         if (!name.Trim().Equals(UndoName, StringComparison.OrdinalIgnoreCase))
