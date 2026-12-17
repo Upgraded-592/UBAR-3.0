@@ -66,13 +66,10 @@ public sealed class WeatherModule : IUbarModule
 
         _host.Child = panel;
 
-        _ = FetchWeatherAsync();
-
         var intervalMinutes = _settings?.WeatherRefreshInterval > 0 ? _settings.WeatherRefreshInterval : 15;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(intervalMinutes) };
         _timer.Tick += async (_, _) => await FetchWeatherAsync();
-        _timer.Start();
-        UiTokens.Changed += OnSettingsChanged;
+        UiTokens.Changed += OnSettingsChanged; // timer and first fetch start in OnEnabled
 
         return _host;
     }
@@ -85,14 +82,33 @@ public sealed class WeatherModule : IUbarModule
         _settings = s;
         if (_timer != null)
             _timer.Interval = TimeSpan.FromMinutes(s.WeatherRefreshInterval > 0 ? s.WeatherRefreshInterval : 15);
-        _ = FetchWeatherAsync();
+        if (_enabled) _ = FetchWeatherAsync(); // a disabled module only remembers the new settings
     }
+
+    private bool _enabled, _fetching, _refetch;
 
     private static string WeatherKey(GeneralSettings s) => FormattableString.Invariant(
         $"{s.WeatherLocationMode}|{s.WeatherCityName}|{s.WeatherLatitude}|{s.WeatherLongitude}|{s.WeatherUnits}|{s.WeatherRefreshInterval}|{s.WeatherShowForecast}|{s.WeatherApiKey}");
 
     private async Task FetchWeatherAsync()
     {
+        if (!_enabled) return;
+        if (_fetching) { _refetch = true; return; } // one request at a time; rerun once with the latest settings
+        _fetching = true;
+        try
+        {
+            await FetchWeatherCoreAsync();
+        }
+        finally
+        {
+            _fetching = false;
+        }
+        if (_refetch && _enabled) { _refetch = false; await FetchWeatherAsync(); }
+    }
+
+    private async Task FetchWeatherCoreAsync()
+    {
+        Logger.Log("[WeatherModule] Fetching weather");
         try
         {
             if (_settings == null) _settings = SettingsStore.LoadGeneralSettings();
@@ -286,17 +302,21 @@ public sealed class WeatherModule : IUbarModule
 
     public void OnEnabled()
     {
+        _enabled = true;
         _timer?.Start();
         _ = FetchWeatherAsync();
     }
 
     public void OnDisabled()
     {
+        _enabled = false;
+        _refetch = false;
         _timer?.Stop();
     }
 
     public void Dispose()
     {
+        _enabled = false;
         UiTokens.Changed -= OnSettingsChanged;
         _timer?.Stop();
         _timer = null;
