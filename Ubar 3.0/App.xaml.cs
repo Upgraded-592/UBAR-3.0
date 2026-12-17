@@ -113,10 +113,6 @@ public partial class App : Application
         MainWindowInstance = (MainWindow)_window;
         _window.Activate();
 
-        // Overlay window that hosts flyouts beyond the bar's bounds.
-        // DISABLED: the secondary window was blocking input to the bar.
-        // Flyouts now show directly on the bar (clipped to bar bounds).
-        // FlyoutHost.Initialize();
         _window.Activate();
     }
 }
