@@ -2951,12 +2951,22 @@ function parseTtmlTime(value) {
     if (!track.id) return null;
 
     const baseUrl = "https://unison.betterlyrics.org/lyrics";
-    const lookups = [new URLSearchParams({ spotify: track.id })];
-    // Metadata lookup also works if Unison's Spotify-ID resolver is unavailable.
-    const metadata = new URLSearchParams({ song: track.title, artist: track.artists });
-    if (track.album) metadata.set("album", track.album);
-    if (track.durationSec) metadata.set("duration", String(track.durationSec));
-    lookups.push(metadata);
+    const lookups = [];
+    // Only Spotify tracks have an id Unison can resolve (UBAR's ids are local hashes).
+    if (track.uri?.startsWith("spotify:")) lookups.push(new URLSearchParams({ spotify: track.id }));
+    // Metadata lookup also works if Unison's Spotify-ID resolver is unavailable. It needs an artist.
+    if (track.artists) {
+      const metadata = new URLSearchParams({ song: track.title, artist: track.artists });
+      if (track.album) metadata.set("album", track.album);
+      if (track.durationSec) metadata.set("duration", String(track.durationSec));
+      lookups.push(metadata);
+      // Unison matches only within ~2 s of its length: retry without it (edits, music videos, YouTube).
+      if (track.durationSec) {
+        const loose = new URLSearchParams(metadata);
+        loose.delete("duration");
+        lookups.push(loose);
+      }
+    }
 
     let data = null;
     for (const params of lookups) {

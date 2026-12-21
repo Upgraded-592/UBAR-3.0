@@ -273,6 +273,8 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
                 string title = props?.Title ?? "";
                 string artist = props?.Artist ?? "";
                 string album = props?.AlbumTitle ?? "";
+                if (!(session.SourceAppUserModelId ?? "").Contains("Spotify", StringComparison.OrdinalIgnoreCase))
+                    (title, artist) = CleanVideoTitle(title, artist); // Spotify's metadata is already clean
                 string key = $"{title}\u001F{artist}\u001F{album}";
                 if (key != _coverKey && props != null)
                 {
@@ -315,6 +317,31 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
             _meterTimer.Stop();
             _web.CoreWebView2?.PostWebMessageAsJson("{\"type\":\"loudness\",\"value\":0}");
         }
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex VideoTag = new(
+        @"\s*[\(\[【][^\)\]】]*\b(official|video|audio|lyrics?|visuali[sz]er|mv|hd|4k|clip)\b[^\)\]】]*[\)\]】]",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private static readonly System.Text.RegularExpressions.Regex Dash = new(@"\s+[-–—]\s+");
+    // shortcut: a version word after the dash means "Title - Remastered 2011", not "Artist - Title"; extend the list if a case slips through.
+    private static readonly System.Text.RegularExpressions.Regex VersionTag = new(
+        @"\b(remaster(ed)?|live|edit|version|mix|acoustic|instrumental|demo|mono|stereo)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Browser players (YouTube) report "Artist - Title (Official Music Video)" by the uploader's channel
+    /// (Cloud9, "Alan Walker - Topic", "Release - Topic"). Returns what lyrics providers search for;
+    /// an empty artist means none is known.
+    /// </summary>
+    internal static (string Title, string Artist) CleanVideoTitle(string title, string artist)
+    {
+        title = VideoTag.Replace(title, "").Trim();
+        if (artist.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase)) artist = artist[..^8].Trim();
+        if (artist.Equals("Release", StringComparison.OrdinalIgnoreCase)) artist = ""; // YouTube's generic release channel
+        var parts = Dash.Split(title, 2);
+        if (parts.Length == 2 && parts[0].Trim().Length > 0 && parts[1].Trim().Length > 0 && !VersionTag.IsMatch(parts[1]))
+            return (parts[1].Trim(), parts[0].Trim());
+        return (title, artist);
     }
 
     // Stable 22-char id per track (the extension keys its caches and Unison lookup on it).
