@@ -237,10 +237,8 @@ internal static class Kuwo
 
         string encoded = Convert.ToBase64String(bytes);
 
-        // Escape the Base64 query value so '+' isn't interpreted as a
-        // space by query-string parsers.
-        return "https://newlyric.kuwo.cn/newlyric.lrc?" +
-               Uri.EscapeDataString(encoded);
+        // Raw Base64: the server answers "TP=ERROR REQUEST" when it is percent-escaped.
+        return "https://newlyric.kuwo.cn/newlyric.lrc?" + encoded;
     }
 
     private static async Task<byte[]> GetBytesAsync(
@@ -264,7 +262,7 @@ internal static class Kuwo
             cancellationToken);
     }
 
-    private static string DecodeResponse(byte[] response)
+    internal static string DecodeResponse(byte[] response)
     {
         // Kuwo returns a small header followed by compressed content.
         byte[] separator = { 13, 10, 13, 10 };

@@ -44,7 +44,7 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
     {
         "api.amll.dev", "api.betterlyrics.org", "unison.betterlyrics.org", "api.lrc.cx", "api.lyrics.ovh",
         "api.spicylyrics.org", "lrclib.net", "c.y.qq.com", "u.y.qq.com", "y.qq.com",
-        "krcs.kugou.com", "lyrics.kugou.com", "mobileservice.kugou.com", "m.kuwo.cn", "www.kuwo.cn",
+        "krcs.kugou.com", "lyrics.kugou.com", "mobileservice.kugou.com", "m.kuwo.cn", "www.kuwo.cn", "newlyric.kuwo.cn",
     };
     private const int ProxyMaxBytes = 4 * 1024 * 1024;
     private static readonly HttpClient ProxyHttp = new(new SocketsHttpHandler
@@ -467,6 +467,12 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
                 if (buffer.Length + read > ProxyMaxBytes)
                     return (502, "Response too large"u8.ToArray(), text);
                 buffer.Write(chunk, 0, read);
+            }
+            // Kuwo's word-sync lyrics are zlib binary, which the page's text fetch would mangle: decode here.
+            if (target.Host.Equals("newlyric.kuwo.cn", StringComparison.OrdinalIgnoreCase))
+            {
+                try { return (200, Encoding.UTF8.GetBytes(Kuwo.DecodeResponse(buffer.ToArray())), text); }
+                catch (Exception ex) when (ex is InvalidDataException or FormatException) { return (404, "No Kuwo lyrics"u8.ToArray(), text); }
             }
             return ((int)response.StatusCode, buffer.ToArray(),
                 response.Content.Headers.ContentType?.ToString() ?? "application/octet-stream");

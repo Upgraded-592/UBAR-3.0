@@ -3657,8 +3657,40 @@ function parseTtmlTime(value) {
   }
 
   // ---- Kuwo ----
-  // shortcut: line sync only (the server's word-sync Kuwo endpoint returns binary, which
-  // CosmosAsync can't hand back intact); add it if a byte-safe request path turns up.
+  // Word sync (LRCX) comes from newlyric.kuwo.cn as zlib binary, which a text request mangles; it
+  // works where the host decodes it (UBAR's proxy). Elsewhere it parses to nothing and line sync is used.
+  const KUWO_KEY = "yeelion";
+  const kuwoLrcxUrl = (id) => "https://newlyric.kuwo.cn/newlyric.lrc?" +
+    btoa(String.fromCharCode(...[...`user=12345,web,web,web&requester=localhost&req=1&rid=MUSIC_${id}&lrcx=1`]
+      .map((c, i) => c.charCodeAt(0) ^ KUWO_KEY.charCodeAt(i % KUWO_KEY.length)))); // raw: escaped Base64 is refused
+  // [kuwo:<octal>] gives k1,k2; a word <a,b> starts (a+b)/2k1 ms into its line and lasts |a-b|/2k2 ms.
+  function parseKuwoLrcx(text) {
+    const key = /\[kuwo:([0-7]+)\]/.exec(text || "");
+    const v = key ? parseInt(key[1], 8) : 0;
+    const k1 = Math.floor(v / 10), k2 = v % 10;
+    if (!k1 || !k2) return [];
+    const words = [];
+    let lineIndex = 0;
+    for (const raw of text.split(/\r?\n/)) {
+      const t = /^\[(\d+):(\d+)(?:\.(\d+))?\](.*)$/.exec(raw.trim());
+      if (!t) continue;
+      const lineStart = (Number(t[1]) * 60 + Number(`${t[2]}.${t[3] || 0}`)) * 1000;
+      const line = [];
+      for (const m of t[4].matchAll(/<(-?\d+),(-?\d+)>([^<]*)/g)) {
+        const a = Number(m[1]), b = Number(m[2]);
+        const start = lineStart + Math.abs(a + b) / (2 * k1);
+        const dur = Math.abs(a - b) / (2 * k2);
+        if (!m[3].trim() || dur <= 0) continue; // <0,0> rows are translations
+        line.push({ text: m[3], startTime: start / 1000, endTime: (start + dur) / 1000, lineIndex });
+      }
+      // Title/credit rows are timed a few ms per word; sung words last 100 ms and more.
+      if (line.length && line.reduce((s, w) => s + w.endTime - w.startTime, 0) / line.length >= 0.06) {
+        words.push(...line);
+        lineIndex++;
+      }
+    }
+    return words;
+  }
   const KUWO_CUT = /伴奏|片段|现场|翻唱|铃声|DJ版|试听/;
   const kuwoText = (s) => String(s || "").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").trim();
   async function fetchKuwo(track) {
@@ -3674,6 +3706,8 @@ function parseTtmlTime(value) {
     for (const song of songs.slice(0, 3)) {
       const id = String(song.MUSICRID || song.DC_TARGETID || "").replace(/^MUSIC_/i, "");
       if (!id) continue;
+      const words = parseKuwoLrcx(await directText(kuwoLrcxUrl(id)).catch(() => null));
+      if (words.length) return rejectPlaceholder(karaokeToLyrics({ words, isWordSynced: true }, "KUWO"), track);
       const data = await directJson(`https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${enc(id)}&httpsStatus=1`);
       const lines = (data?.data?.lrclist || [])
         .map((l) => ({ startTimeMs: Math.round(Number(l.time) * 1000), text: kuwoText(l.lineLyric) }))
