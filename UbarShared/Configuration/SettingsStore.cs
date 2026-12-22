@@ -316,6 +316,7 @@ public sealed class AppearanceSettings
     public string CardBackground { get; set; } = "#FF202020";
     public string CardForeground { get; set; } = "#FFFFFFFF";
     public string BarBackground { get; set; } = "#00000000";
+    public string BarGradientEnd { get; set; } = string.Empty; // empty = solid bar, else left-to-right gradient to this colour
     public bool ShowBarBorder { get; set; } = true;
 
     public double BarPaddingX { get; set; } = 20;
@@ -339,6 +340,7 @@ public sealed class AppearanceSettings
         CardBackground = TryParseColor(CardBackground, out _) ? CardBackground.Trim() : d.CardBackground;
         CardForeground = TryParseColor(CardForeground, out _) ? CardForeground.Trim() : d.CardForeground;
         BarBackground = TryParseColor(BarBackground, out _) ? BarBackground.Trim() : d.BarBackground;
+        BarGradientEnd = TryParseColor(BarGradientEnd, out _) ? BarGradientEnd.Trim() : string.Empty;
     }
 
     private static double Clamp(double v, double min, double max, double fallback) =>

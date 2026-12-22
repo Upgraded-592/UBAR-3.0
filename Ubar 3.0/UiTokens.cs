@@ -27,7 +27,13 @@ internal static class UiTokens
     public static readonly SolidColorBrush CardBackground = new(Color.FromArgb(255, 32, 32, 32));
     public static readonly SolidColorBrush CardForeground = new(Color.FromArgb(255, 255, 255, 255));
     private static readonly SolidColorBrush s_accentOverride = new(FallbackAccent);
-    public static readonly SolidColorBrush BarBackground = new(Color.FromArgb(0, 0, 0, 0));
+    // Two stops; same colour on both = solid bar.
+    public static readonly LinearGradientBrush BarBackground = new()
+    {
+        StartPoint = new Windows.Foundation.Point(0, 0.5),
+        EndPoint = new Windows.Foundation.Point(1, 0.5),
+        GradientStops = { new GradientStop { Offset = 0 }, new GradientStop { Offset = 1 } },
+    };
 
     public static GeneralSettings General { get; private set; } = new();
     public static AppearanceSettings Current => General.Appearance;
@@ -153,7 +159,9 @@ internal static class UiTokens
         var a = Current;
         CardBackground.Color = ToColor(a.CardBackground, Color.FromArgb(255, 32, 32, 32));
         CardForeground.Color = ToColor(a.CardForeground, Color.FromArgb(255, 255, 255, 255));
-        BarBackground.Color = ToColor(a.BarBackground, Color.FromArgb(0, 0, 0, 0));
+        var barStart = ToColor(a.BarBackground, Color.FromArgb(0, 0, 0, 0));
+        BarBackground.GradientStops[0].Color = barStart;
+        BarBackground.GradientStops[1].Color = ToColor(a.BarGradientEnd, barStart);
         s_accentOverride.Color = ToColor(a.AccentColor, FallbackAccent);
     }
 
