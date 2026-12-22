@@ -24,7 +24,7 @@ public sealed class ClockModule : IUbarModule
             Orientation = Orientation.Horizontal,
             Spacing = 8,
             Padding = new Thickness(12, 6, 12, 6),
-            Background = (Brush)Microsoft.UI.Xaml.Application.Current.Resources["SystemControlBackgroundChromeMediumBrush"],
+            Background = UiTokens.CardBackground,
             VerticalAlignment = VerticalAlignment.Center,
         }, 16);
         host.Children.Add(UiTokens.Bind(UiTokens.Icon(new FontIcon
