@@ -72,6 +72,48 @@ public sealed partial class MainPage : Page
             "Dark" => ElementTheme.Dark,
             _ => ElementTheme.Default,
         };
+        UpdateBeat();
+    }
+
+    // ---- music-reactive gradient: the middle stop jumps on a beat and eases back ----
+    private DispatcherQueueTimer? _beatTimer;
+    private IAudioMeterInformation? _beatMeter;
+    private double _beatAvg, _beatLevel;
+
+    private void UpdateBeat()
+    {
+        var a = UiTokens.Current;
+        if (!a.BarGradientBeat || a.BarGradientEnd.Length == 0)
+        {
+            _beatTimer?.Stop();
+            _beatMeter = null;
+            UiTokens.BarBackground.GradientStops[1].Offset = 0.5;
+            return;
+        }
+        if (_beatTimer == null)
+        {
+            _beatTimer = DispatcherQueue.CreateTimer();
+            _beatTimer.Interval = TimeSpan.FromMilliseconds(33);
+            _beatTimer.Tick += (_, _) => BeatTick();
+        }
+        _beatTimer.Start();
+    }
+
+    private void BeatTick()
+    {
+        // shortcut: keeps the meter of the output that was default when it started; reset on error only. Re-open on device change if users switch outputs mid-song.
+        try { _beatMeter ??= AudioDevices.GetMeter(AudioDevices.Flow.Render); } catch { _beatMeter = null; }
+        if (_beatMeter == null || _beatMeter.GetPeakValue(out float peak) != 0) { _beatMeter = null; return; }
+        _beatLevel = BeatStep(ref _beatAvg, _beatLevel, peak);
+        UiTokens.BarBackground.GradientStops[1].Offset = 0.15 + 0.7 * _beatLevel;
+    }
+
+    /// <summary>Beat level 0..1 from one peak reading: how far the peak rises above its recent average (about 0.7 s).</summary>
+    internal static double BeatStep(ref double avg, double level, float peak)
+    {
+        avg = avg * 0.95 + peak * 0.05;
+        double hit = avg < 0.01 ? 0 : Math.Clamp((peak / avg - 1) * 2, 0, 1);
+        return Math.Max(hit, level * 0.88); // fast rise, ~0.5 s fall
     }
 
     // Modules that belong together; with GroupSeparators on, a line goes between neighbours of different groups.

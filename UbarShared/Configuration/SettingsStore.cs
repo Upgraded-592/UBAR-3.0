@@ -319,6 +319,7 @@ public sealed class AppearanceSettings
     public string BarGradientEnd { get; set; } = string.Empty; // empty = solid bar, else a gradient to this colour
     public string BarGradientMiddle { get; set; } = string.Empty; // empty = no middle colour
     public string BarGradientDirection { get; set; } = "Horizontal"; // Horizontal, Vertical or Diagonal
+    public bool BarGradientBeat { get; set; } = false; // gradient middle moves with the beat of whatever is playing
     public bool ShowBarBorder { get; set; } = true;
 
     public double BarPaddingX { get; set; } = 20;

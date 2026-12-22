@@ -154,6 +154,9 @@ public sealed partial class SettingsWindow
         ColorRow(page, "Gradient end colour", "Colour at the far end of the bar.",
             s => s.Appearance.BarGradientEnd, v => _s.Appearance.BarGradientEnd = v,
             when: () => _s.Appearance.BarGradientEnd.Length > 0);
+        ToggleRow(page, "Move with music", "The gradient shifts on each beat of whatever is playing.",
+            s => s.Appearance.BarGradientBeat, v => _s.Appearance.BarGradientBeat = v,
+            when: () => _s.Appearance.BarGradientEnd.Length > 0);
         ToggleRow(page, "Middle colour", "Adds a third colour halfway along the gradient.",
             s => s.Appearance.BarGradientMiddle.Length > 0,
             v => _s.Appearance.BarGradientMiddle = v ? (_s.Appearance.BarGradientMiddle.Length > 0 ? _s.Appearance.BarGradientMiddle : "#FF8A2BE2") : "",
