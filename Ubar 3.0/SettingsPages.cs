@@ -144,12 +144,23 @@ public sealed partial class SettingsWindow
             0, 100, 1, s => s.Appearance.CenterSpacing, v => _s.Appearance.CenterSpacing = v);
         ColorRow(page, "Bar background", "Colour behind the whole bar. #00000000 is fully transparent.",
             s => s.Appearance.BarBackground, v => _s.Appearance.BarBackground = v);
-        ToggleRow(page, "Bar gradient", "Fades the bar background into a second colour, left to right.",
+        ToggleRow(page, "Bar gradient", "Fades the bar background into a second colour.",
             s => s.Appearance.BarGradientEnd.Length > 0,
             v => _s.Appearance.BarGradientEnd = v ? (_s.Appearance.BarGradientEnd.Length > 0 ? _s.Appearance.BarGradientEnd : "#FF0078D4") : "");
-        ColorRow(page, "Gradient end colour", "Colour at the right end of the bar.",
+        ChoiceRow(page, "Gradient direction", "Which way the colours fade.",
+            new[] { ("Horizontal", "Left to right"), ("Vertical", "Top to bottom"), ("Diagonal", "Corner to corner") },
+            s => s.Appearance.BarGradientDirection, v => _s.Appearance.BarGradientDirection = v,
+            when: () => _s.Appearance.BarGradientEnd.Length > 0);
+        ColorRow(page, "Gradient end colour", "Colour at the far end of the bar.",
             s => s.Appearance.BarGradientEnd, v => _s.Appearance.BarGradientEnd = v,
             when: () => _s.Appearance.BarGradientEnd.Length > 0);
+        ToggleRow(page, "Middle colour", "Adds a third colour halfway along the gradient.",
+            s => s.Appearance.BarGradientMiddle.Length > 0,
+            v => _s.Appearance.BarGradientMiddle = v ? (_s.Appearance.BarGradientMiddle.Length > 0 ? _s.Appearance.BarGradientMiddle : "#FF8A2BE2") : "",
+            when: () => _s.Appearance.BarGradientEnd.Length > 0);
+        ColorRow(page, "Gradient middle colour", "Colour halfway along the bar.",
+            s => s.Appearance.BarGradientMiddle, v => _s.Appearance.BarGradientMiddle = v,
+            when: () => _s.Appearance.BarGradientEnd.Length > 0 && _s.Appearance.BarGradientMiddle.Length > 0);
         ToggleRow(page, "Bar border", "Thin line along the bottom edge of the bar.",
             s => s.Appearance.ShowBarBorder, v => _s.Appearance.ShowBarBorder = v);
         ToggleRow(page, "Group separators", "Thin line between groups: launchers, system monitors, status icons, time and weather, music.",

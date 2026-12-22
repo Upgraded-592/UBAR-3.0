@@ -316,7 +316,9 @@ public sealed class AppearanceSettings
     public string CardBackground { get; set; } = "#FF202020";
     public string CardForeground { get; set; } = "#FFFFFFFF";
     public string BarBackground { get; set; } = "#00000000";
-    public string BarGradientEnd { get; set; } = string.Empty; // empty = solid bar, else left-to-right gradient to this colour
+    public string BarGradientEnd { get; set; } = string.Empty; // empty = solid bar, else a gradient to this colour
+    public string BarGradientMiddle { get; set; } = string.Empty; // empty = no middle colour
+    public string BarGradientDirection { get; set; } = "Horizontal"; // Horizontal, Vertical or Diagonal
     public bool ShowBarBorder { get; set; } = true;
 
     public double BarPaddingX { get; set; } = 20;
@@ -341,6 +343,8 @@ public sealed class AppearanceSettings
         CardForeground = TryParseColor(CardForeground, out _) ? CardForeground.Trim() : d.CardForeground;
         BarBackground = TryParseColor(BarBackground, out _) ? BarBackground.Trim() : d.BarBackground;
         BarGradientEnd = TryParseColor(BarGradientEnd, out _) ? BarGradientEnd.Trim() : string.Empty;
+        BarGradientMiddle = TryParseColor(BarGradientMiddle, out _) ? BarGradientMiddle.Trim() : string.Empty;
+        BarGradientDirection = BarGradientDirection is "Vertical" or "Diagonal" ? BarGradientDirection : d.BarGradientDirection;
     }
 
     private static double Clamp(double v, double min, double max, double fallback) =>

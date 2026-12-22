@@ -27,12 +27,10 @@ internal static class UiTokens
     public static readonly SolidColorBrush CardBackground = new(Color.FromArgb(255, 32, 32, 32));
     public static readonly SolidColorBrush CardForeground = new(Color.FromArgb(255, 255, 255, 255));
     private static readonly SolidColorBrush s_accentOverride = new(FallbackAccent);
-    // Two stops; same colour on both = solid bar.
+    // Start, middle, end stops; all the same colour = solid bar.
     public static readonly LinearGradientBrush BarBackground = new()
     {
-        StartPoint = new Windows.Foundation.Point(0, 0.5),
-        EndPoint = new Windows.Foundation.Point(1, 0.5),
-        GradientStops = { new GradientStop { Offset = 0 }, new GradientStop { Offset = 1 } },
+        GradientStops = { new GradientStop { Offset = 0 }, new GradientStop { Offset = 0.5 }, new GradientStop { Offset = 1 } },
     };
 
     public static GeneralSettings General { get; private set; } = new();
@@ -160,8 +158,20 @@ internal static class UiTokens
         CardBackground.Color = ToColor(a.CardBackground, Color.FromArgb(255, 32, 32, 32));
         CardForeground.Color = ToColor(a.CardForeground, Color.FromArgb(255, 255, 255, 255));
         var barStart = ToColor(a.BarBackground, Color.FromArgb(0, 0, 0, 0));
+        var barEnd = ToColor(a.BarGradientEnd, barStart);
+        // No middle colour: the midpoint of start and end, which looks the same as a two-stop gradient.
+        var barMid = ToColor(a.BarGradientEnd.Length > 0 ? a.BarGradientMiddle : "", Color.FromArgb((byte)((barStart.A + barEnd.A) / 2), (byte)((barStart.R + barEnd.R) / 2),
+            (byte)((barStart.G + barEnd.G) / 2), (byte)((barStart.B + barEnd.B) / 2)));
         BarBackground.GradientStops[0].Color = barStart;
-        BarBackground.GradientStops[1].Color = ToColor(a.BarGradientEnd, barStart);
+        BarBackground.GradientStops[1].Color = barMid;
+        BarBackground.GradientStops[2].Color = barEnd;
+        BarBackground.StartPoint = new Windows.Foundation.Point(0, a.BarGradientDirection == "Horizontal" ? 0.5 : 0);
+        BarBackground.EndPoint = a.BarGradientDirection switch
+        {
+            "Vertical" => new Windows.Foundation.Point(0, 1),
+            "Diagonal" => new Windows.Foundation.Point(1, 1),
+            _ => new Windows.Foundation.Point(1, 0.5),
+        };
         s_accentOverride.Color = ToColor(a.AccentColor, FallbackAccent);
     }
 
