@@ -43,6 +43,29 @@
     return 250; // Default +250ms earlier
   }
 
+  // Per-song fixes, keyed by track uri: { title, artist, offsetMs }. For players whose metadata is wrong
+  // (YouTube in UBAR) and songs whose lyrics are timed for another version. offsetMs adds to the global offset.
+  const TRACK_OVERRIDES_KEY = "upgraded-lyrics:TRACK_OVERRIDES";
+  function readTrackOverrides() {
+    try {
+      return JSON.parse(localStorage.getItem(TRACK_OVERRIDES_KEY) || "{}") || {};
+    } catch (_) {
+      return {};
+    }
+  }
+  // A TTML file added for one song (Edit song), stored apart: it can be large.
+  const TRACK_TTML_PREFIX = "upgraded-lyrics:TRACK_TTML:";
+  const getTrackOverride = (uri) => (uri && readTrackOverrides()[uri]) || {};
+  function setTrackOverride(uri, patch) {
+    if (!uri) return;
+    const all = readTrackOverrides();
+    const next = { ...all[uri], ...patch };
+    for (const k of Object.keys(next)) if (next[k] === "" || next[k] === 0 || next[k] == null) delete next[k];
+    if (Object.keys(next).length) all[uri] = next;
+    else delete all[uri];
+    localStorage.setItem(TRACK_OVERRIDES_KEY, JSON.stringify(all));
+  }
+
   function getApiKey() {
     return (
       localStorage.getItem(STORAGE_KEYS.API_KEY) ||
@@ -67,6 +90,8 @@
   let isOpen = false;
   let currentTrackUri = null;
   const lyricsCache = new Map();
+  let songOffsetMs = 0; // the current song's own offset (getTrackOverride), read every frame
+  let fillSongEdit = null; // refreshes the "Edit song" form for the current track (createUI)
   const sourceResults = new Map(); // track uri -> lyrics from each source that found it
   const preloadPromises = new Map(); // uri -> in-flight fetchLyricsForTrack promise
   let currentLyrics = null; // { type: 'syllable' | 'line' | 'static', lines: [...] }
@@ -307,15 +332,15 @@
     if (!isTrackPlaying()) {
       lastSpotifyProgress = raw;
       lastSpotifyPerfTime = now;
-      return raw + getTimingOffsetMs();
+      return raw + getTimingOffsetMs() + songOffsetMs;
     }
     const estimated = lastSpotifyProgress + (now - lastSpotifyPerfTime);
     if (Math.abs(raw - estimated) > S("resyncMs") || lastSpotifyPerfTime === 0) {
       lastSpotifyProgress = raw;
       lastSpotifyPerfTime = now;
-      return raw + getTimingOffsetMs();
+      return raw + getTimingOffsetMs() + songOffsetMs;
     }
-    return estimated + getTimingOffsetMs();
+    return estimated + getTimingOffsetMs() + songOffsetMs;
   }
 
   // ============================================================================
@@ -1423,6 +1448,29 @@
         justify-content: center;
       }
 
+      .ul-song-edit {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        width: 100%;
+        max-width: var(--ul-cover-size, 340px);
+      }
+      .ul-song-edit[hidden] {
+        display: none;
+      }
+      .ul-song-edit input[type="text"] {
+        box-sizing: border-box;
+        width: 100%;
+        background: var(--ul-well);
+        box-shadow: var(--ul-well-shadow);
+        border: none;
+        border-radius: 14px;
+        padding: 9px 14px;
+        font: inherit;
+        font-size: 13px;
+        color: var(--ul-ink);
+      }
+
       .ul-timing-wrap {
         display: flex;
         align-items: center;
@@ -2389,7 +2437,26 @@
           </label>
           <div class="ul-panel-actions">
             <button class="ul-btn" id="ul-open-settings"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v1.8M8 12.7v1.8M14.5 8h-1.8M3.3 8H1.5M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3M12.6 12.6l-1.3-1.3M4.7 4.7 3.4 3.4" stroke-linecap="round"/></svg>Settings</button>
+            <button class="ul-btn" id="ul-edit-song" title="Search with another title or artist, and set this song's sync"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></svg>Edit song</button>
             <button class="ul-btn" id="ul-refresh-lyrics"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3.2h-3.2"/></svg>Refresh</button>
+          </div>
+          <div class="ul-song-edit" id="ul-song-edit" hidden>
+            <input type="text" id="ul-edit-title" placeholder="Title" aria-label="Title" spellcheck="false" />
+            <input type="text" id="ul-edit-artist" placeholder="Artist" aria-label="Artist" spellcheck="false" />
+            <label class="ul-timing-wrap" title="This song only, on top of the Sync slider. Positive = earlier">
+              <span>Song</span>
+              <input type="range" id="ul-song-slider" min="-3000" max="3000" step="50" />
+              <span id="ul-song-val">+0ms</span>
+            </label>
+            <div class="ul-panel-actions">
+              <button class="ul-btn" id="ul-edit-ttml" title="Use your own timed lyrics (.ttml) for this song">Add TTML</button>
+              <button class="ul-btn" id="ul-edit-ttml-remove" hidden>Remove TTML</button>
+              <input type="file" id="ul-edit-ttml-file" accept=".ttml,.xml,application/ttml+xml" hidden />
+            </div>
+            <div class="ul-panel-actions">
+              <button class="ul-btn" id="ul-edit-save">Search</button>
+              <button class="ul-btn" id="ul-edit-reset">Reset song</button>
+            </div>
           </div>
         </div>
         <div class="ul-lyrics-scroll" id="ul-lyrics-scroll"></div>
@@ -2413,6 +2480,89 @@
       loadCurrentTrackLyrics();
     });
     overlayEl.querySelector("#ul-open-settings").addEventListener("click", openSettingsModal);
+
+    // Edit song: the title and artist the sources search for, and this song's own sync, saved per song.
+    const songEditEl = overlayEl.querySelector("#ul-song-edit");
+    const editTitle = overlayEl.querySelector("#ul-edit-title");
+    const editArtist = overlayEl.querySelector("#ul-edit-artist");
+    const songSlider = overlayEl.querySelector("#ul-song-slider");
+    const songVal = overlayEl.querySelector("#ul-song-val");
+    const ttmlFile = overlayEl.querySelector("#ul-edit-ttml-file");
+    const ttmlRemove = overlayEl.querySelector("#ul-edit-ttml-remove");
+    const showSongOffset = (v) => {
+      songVal.textContent = `${v >= 0 ? "+" : ""}${v}ms`;
+      paintRange(songSlider);
+    };
+    fillSongEdit = () => {
+      const t = getTrackInfo();
+      const fix = getTrackOverride(t?.uri);
+      editTitle.value = fix.title || "";
+      editArtist.value = fix.artist || "";
+      editTitle.placeholder = t?.origTitle || "Title";
+      editArtist.placeholder = t?.origArtists || "Artist";
+      songSlider.value = String(fix.offsetMs || 0);
+      showSongOffset(fix.offsetMs || 0);
+      ttmlRemove.hidden = !t || localStorage.getItem(TRACK_TTML_PREFIX + t.uri) === null;
+    };
+    const searchAgain = () => {
+      lyricsCache.delete(currentTrackUri);
+      sourceResults.delete(currentTrackUri);
+      currentTrackUri = null;
+      loadCurrentTrackLyrics();
+    };
+    overlayEl.querySelector("#ul-edit-song").addEventListener("click", () => {
+      songEditEl.hidden = !songEditEl.hidden;
+      if (!songEditEl.hidden) fillSongEdit();
+    });
+    songSlider.addEventListener("input", () => {
+      songOffsetMs = Number(songSlider.value);
+      setTrackOverride(currentTrackUri, { offsetMs: songOffsetMs });
+      showSongOffset(songOffsetMs);
+      resetWordAnimations(); // reschedule with the new offset
+    });
+    const saveSongEdit = () => {
+      setTrackOverride(getTrackInfo()?.uri, { title: editTitle.value.trim(), artist: editArtist.value.trim() });
+      searchAgain();
+    };
+    overlayEl.querySelector("#ul-edit-save").addEventListener("click", saveSongEdit);
+    for (const input of [editTitle, editArtist])
+      input.addEventListener("keydown", (e) => e.key === "Enter" && saveSongEdit());
+    const ttmlBtn = overlayEl.querySelector("#ul-edit-ttml");
+    const ttmlProblem = (msg) => { // on the button: UBAR has no notification toasts
+      ttmlBtn.textContent = msg;
+      setTimeout(() => (ttmlBtn.textContent = "Add TTML"), 3000);
+    };
+    ttmlBtn.addEventListener("click", () => ttmlFile.click());
+    ttmlFile.addEventListener("change", async () => {
+      const uri = getTrackInfo()?.uri;
+      const text = await ttmlFile.files[0]?.text();
+      ttmlFile.value = ""; // the same file can be picked again
+      if (!uri || !text) return;
+      if (!parseTtml(text, "richsync")?.lines?.length) {
+        ttmlProblem("No timed lyrics in that file");
+        return;
+      }
+      try {
+        localStorage.setItem(TRACK_TTML_PREFIX + uri, text);
+      } catch (_) {
+        ttmlProblem("Storage full: file not saved");
+        return;
+      }
+      fillSongEdit();
+      searchAgain();
+    });
+    ttmlRemove.addEventListener("click", () => {
+      localStorage.removeItem(TRACK_TTML_PREFIX + getTrackInfo()?.uri);
+      fillSongEdit();
+      searchAgain();
+    });
+    overlayEl.querySelector("#ul-edit-reset").addEventListener("click", () => {
+      localStorage.removeItem(TRACK_TTML_PREFIX + getTrackInfo()?.uri);
+      setTrackOverride(getTrackInfo()?.uri, { title: "", artist: "", offsetMs: 0 });
+      songOffsetMs = 0;
+      fillSongEdit();
+      searchAgain();
+    });
 
     overlayEl.querySelector("#ul-prev-btn").addEventListener("click", () => Spicetify.Player.back());
     overlayEl.querySelector("#ul-next-btn").addEventListener("click", () => Spicetify.Player.next());
@@ -2591,15 +2741,18 @@
     const item = data.item;
     const uri = item.uri || "";
     const id = uri.split(":").pop();
-    const title = item.name || "Unknown Title";
-    const artists = (item.artists || []).map((a) => a.name).join(", ");
+    const origTitle = item.name || "Unknown Title";
+    const origArtists = (item.artists || []).map((a) => a.name).join(", ");
+    const fix = getTrackOverride(uri);
+    const title = fix.title || origTitle;
+    const artists = fix.artist || origArtists;
     const album = item.album?.name || "";
     const durationSec = item.duration?.milliseconds
       ? Math.round(item.duration.milliseconds / 1000)
       : null;
     const images = item.album?.images || [];
     const cover = images[0]?.url || item.metadata?.image_xlarge_url || "";
-    return { uri, id, title, artists, album, durationSec, cover };
+    return { uri, id, title, artists, album, durationSec, cover, origTitle, origArtists };
   }
   
   function getQueuedTrackInfo(queueEntry) {
@@ -3720,6 +3873,8 @@ function parseTtmlTime(value) {
 
 
   async function fetchLyricsForTrack(track, onUpdate) {
+    const own = parseTtml(localStorage.getItem(TRACK_TTML_PREFIX + track.uri), "richsync");
+    if (own?.lines?.length) return { ...own, provider: "MY TTML" }; // the user's file beats every source
     const rank = { syllable: 3, line: 2, static: 1 };
     // Tie order for equal sync types: Unison (community lyrics), Spicy Lyrics,
     // the Chinese word-sync services, then the line-sync mirrors.
@@ -4221,6 +4376,8 @@ function parseTtmlTime(value) {
     loadAudioEnvelope(track.uri); // async; dots breathe until it arrives
 
     currentTrackUri = track.uri;
+    songOffsetMs = getTrackOverride(track.uri).offsetMs || 0;
+    fillSongEdit?.();
     lastSpotifyProgress = 0;
     lastSpotifyPerfTime = 0;
     lastSyncProgressMs = null;
