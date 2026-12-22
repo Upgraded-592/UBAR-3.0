@@ -335,14 +335,19 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
     /// </summary>
     internal static (string Title, string Artist) CleanVideoTitle(string title, string artist)
     {
-        title = VideoTag.Replace(title, "").Trim();
+        title = VideoTag.Replace(title.Split(" | ")[0], "").Trim(); // "Song | Dubstep | NCS - Copyright Free Music"
         if (artist.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase)) artist = artist[..^8].Trim();
         if (artist.Equals("Release", StringComparison.OrdinalIgnoreCase)) artist = ""; // YouTube's generic release channel
         var parts = Dash.Split(title, 2);
         if (parts.Length == 2 && parts[0].Trim().Length > 0 && parts[1].Trim().Length > 0 && !VersionTag.IsMatch(parts[1]))
-            return (parts[1].Trim(), parts[0].Trim());
-        return (title, artist);
+            (title, artist) = (parts[1].Trim(), parts[0].Trim());
+        // Providers index "Scars", not "Scars (w/ Diandra Faye)"; only the title, so "A ft. B - Song" keeps its song.
+        return (Feat.Replace(title, "").Trim(), artist);
     }
+
+    private static readonly System.Text.RegularExpressions.Regex Feat = new(
+        @"\s*[\(\[](feat|ft|with|w/)\.?\s[^\)\]]*[\)\]]|\s+(feat|ft)\.\s.*$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     // Stable 22-char id per track (the extension keys its caches and Unison lookup on it).
     private static string TrackId(string key) =>
