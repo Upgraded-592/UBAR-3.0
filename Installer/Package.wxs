@@ -6,7 +6,7 @@
   User settings in %LOCALAPPDATA%\UBAR are never touched.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="UBAR" Manufacturer="UBAR" Version="$(ProductVersion)"
+  <Package Name="UBAR" Manufacturer="Upgraded592" Version="$(ProductVersion)"
            UpgradeCode="{2E0ABD76-F265-48D4-9137-6D278B284B46}" Scope="perMachine" Compressed="yes">
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of UBAR is already installed." />

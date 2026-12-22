@@ -5,6 +5,7 @@
     WinExe = no console window.
   -->
   <PropertyGroup>
+    <Company>Upgraded592</Company>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net11.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
