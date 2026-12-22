@@ -16,7 +16,7 @@
 
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="https://pawnio.eu/"
-                                              SuppressOptionsUI="yes" ShowVersion="yes" />
+                                              SuppressOptionsUI="yes" ShowVersion="yes" LogoFile="logo.png" />
     </BootstrapperApplication>
 
     <util:RegistrySearch Id="FindPawnIO" Root="HKLM" Bitness="always64"
