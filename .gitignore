@@ -61,3 +61,6 @@ Generated\ Files/
 .github
 crashlog.txt
 ubar_debug.log
+.fake
+.idc
+.-\:|/-
