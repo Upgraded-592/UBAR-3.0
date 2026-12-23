@@ -28,17 +28,16 @@ public sealed class VramModule : IUbarModule
         {
             Glyph = "\uE964", // SmartCardVisual
             FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 13,
-            Opacity = 0.8
         };
-        host.Children.Add(_icon);
+        host.Children.Add(UiTokens.Icon(_icon, 1, dim: true));
 
-        _text = new TextBlock { Text = "VRAM: --%", FontSize = 12, Width = 60, VerticalAlignment = VerticalAlignment.Center };
+        _text = UiTokens.Text(new TextBlock { Text = "VRAM: --%", VerticalAlignment = VerticalAlignment.Center }, width: 60);
         host.Children.Add(_text);
 
-        _bar = new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, CornerRadius = new CornerRadius(2), VerticalAlignment = VerticalAlignment.Center };
+        _bar = UiTokens.Round(new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, VerticalAlignment = VerticalAlignment.Center }, 2);
         host.Children.Add(_bar);
 
+        ModuleUi.AttachDetails(host, _monitor, "Graphics", GpuModule.Details);
         return host;
     }
 
@@ -56,12 +55,8 @@ public sealed class VramModule : IUbarModule
             _text.Text = $"VRAM: {mem:F0}%";
             _bar.Value = mem;
 
-            var brush = mem switch
-            {
-                >= 90 => new SolidColorBrush(Microsoft.UI.Colors.Red),
-                >= 70 => new SolidColorBrush(Microsoft.UI.Colors.Orange),
-                _ => new SolidColorBrush(Microsoft.UI.Colors.DodgerBlue)
-            };
+            var a = UiTokens.General.Alerts;
+            var brush = ModuleUi.AlertBrush(mem, a.VramUsageWarn, a.VramUsageCritical) ?? new SolidColorBrush(Microsoft.UI.Colors.DodgerBlue);
             _text.Foreground = brush;
             _bar.Foreground = brush;
             _icon.Foreground = brush;

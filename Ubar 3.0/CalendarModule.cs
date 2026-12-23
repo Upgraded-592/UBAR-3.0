@@ -26,26 +26,39 @@ public sealed class CalendarModule : IUbarModule
         _ctx = ctx;
         _uiDispatcher = DispatcherQueue.GetForCurrentThread();
 
-        var backgroundBrush = new SolidColorBrush(Color.FromArgb(255, 32, 32, 32));
-        var textBrush = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
+        var backgroundBrush = UiTokens.CardBackground;
+        var textBrush = UiTokens.CardForeground;
 
-        _host = new Border
+        _host = UiTokens.Round(new Border
         {
             Background = backgroundBrush,
-            CornerRadius = new CornerRadius(12),
             Padding = new Thickness(10, 6, 10, 6),
             VerticalAlignment = VerticalAlignment.Center,
-        };
+        }, 12);
 
-        _dateText = new TextBlock
+        _dateText = UiTokens.Text(new TextBlock
         {
             Text = DateTime.Now.ToString("ddd, MMM d"),
-            FontSize = 12,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = textBrush,
-        };
+        });
 
         _host.Child = _dateText;
+        // Click the date for a month view, drawn in its own window below the one-row bar.
+        var calendar = new CalendarView { SelectionMode = CalendarViewSelectionMode.None, IsTodayHighlighted = true };
+        var flyout = new Flyout
+        {
+            Content = calendar,
+            Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom,
+            ShouldConstrainToRootBounds = false,
+        };
+        flyout.Opening += (_, _) => calendar.SetDisplayDate(DateTimeOffset.Now); // open on this month
+        _host.IsHitTestVisible = true;
+        _host.Tapped += (_, e) =>
+        {
+            e.Handled = true;
+            if (flyout.IsOpen) flyout.Hide(); else flyout.ShowAt(_host);
+        };
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
         _timer.Tick += (_, _) => UpdateDate();

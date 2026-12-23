@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Pipes;
 using System.Management;
+using System.Net.NetworkInformation;
+using UbarShared;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Runtime.Versioning;
@@ -23,7 +27,9 @@ public readonly record struct ExtendedSystemMetrics(
     double? GpuTemperatureCelsius,
     double? GpuUsagePercent,
     double? GpuMemoryUsagePercent,
-    string? GpuName
+    string? GpuName,
+    double NetDownBytesPerSec,
+    double NetUpBytesPerSec
 );
 
 /// <summary>
@@ -91,6 +97,8 @@ public sealed class HardwareMonitoringService : IMetricsService
     private GpuVendor _gpuVendor = GpuVendor.Unknown;
     private bool _gpuUsageQueryBroken;
     private bool _gpuMemoryQueryBroken;
+    private bool _acpiTempBroken;
+    private bool _readingSensors; // UI thread only
 
     private enum GpuVendor
     {
@@ -107,13 +115,16 @@ public sealed class HardwareMonitoringService : IMetricsService
         GetSystemTimes(out _prevIdle, out _prevKernel, out _prevUser);
 
         _timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
-        _timer.Interval = TimeSpan.FromSeconds(2); // 2s for hardware polling
+        _timer.Interval = RefreshInterval();
+        UiTokens.Changed += () => _timer.Interval = RefreshInterval();
         _timer.Tick += OnTick;
 
         // Initialize WMI queries
         InitializeWmi();
         InitializeGpuCounters();
     }
+
+    private static TimeSpan RefreshInterval() => TimeSpan.FromSeconds(Math.Clamp(UiTokens.General.MetricsRefreshSeconds, 1, 10));
 
     private void InitializeWmi()
     {
@@ -241,20 +252,32 @@ public sealed class HardwareMonitoringService : IMetricsService
             var basicMetrics = new SystemMetrics(cpuUsage, ramUsage);
             _basicHandlers?.Invoke(basicMetrics);
 
-            if (_extendedHandlers != null)
+            // Skip while the previous slow read is still running, so reads never pile up at short intervals.
+            if (_extendedHandlers != null && !_readingSensors)
             {
-                var extendedMetrics = new ExtendedSystemMetrics(
-                    CpuUsage: cpuUsage,
-                    RamUsage: ramUsage,
-                    BatteryPercent: await GetBatteryPercentAsync(),
-                    BatteryStatus: await GetBatteryStatusAsync(),
-                    CpuTemperatureCelsius: GetCpuTemperature(),
-                    GpuTemperatureCelsius: GetGpuTemperature(),
-                    GpuUsagePercent: GetGpuUsage(),
-                    GpuMemoryUsagePercent: GetGpuMemoryUsage(),
-                    GpuName: GetGpuName()
-                );
-                _extendedHandlers.Invoke(extendedMetrics);
+                _readingSensors = true;
+                try
+                {
+                    UpdateNetworkRates();
+                    // The GPU engine WMI query alone takes ~0.4 s: read every slow sensor off the UI thread.
+                    var (cpuTemp, gpuTemp, gpuUsage, gpuMemory) = await Task.Run(() =>
+                        (GetCpuTemperature(), GetGpuTemperature(), GetGpuUsage(), GetGpuMemoryUsage()));
+                    var extendedMetrics = new ExtendedSystemMetrics(
+                        CpuUsage: cpuUsage,
+                        RamUsage: ramUsage,
+                        BatteryPercent: await GetBatteryPercentAsync(),
+                        BatteryStatus: await GetBatteryStatusAsync(),
+                        CpuTemperatureCelsius: cpuTemp,
+                        GpuTemperatureCelsius: gpuTemp,
+                        GpuUsagePercent: gpuUsage,
+                        GpuMemoryUsagePercent: gpuMemory,
+                        GpuName: GetGpuName(),
+                        NetDownBytesPerSec: _netDown,
+                        NetUpBytesPerSec: _netUp
+                    );
+                    _extendedHandlers?.Invoke(extendedMetrics); // the last subscriber may leave during the awaits above
+                }
+                finally { _readingSensors = false; }
             }
         }
         catch (Exception ex)
@@ -333,19 +356,38 @@ public sealed class HardwareMonitoringService : IMetricsService
         }
     }
 
-    private double? GetCpuTemperature()
+    // Source 1: the elevated UbarSensors helper (LibreHardwareMonitor) over a named pipe.
+    // It is the only source that works on desktop boards without ACPI thermal zones,
+    // and it lets the bar itself run without admin.
+    private static double? ReadSensorsPipe()
     {
+        // Runs on the thread pool (see OnTick), so the connect timeout never blocks the UI.
         try
         {
-            if (_cpuTempSearcher == null) return null;
+            using var pipe = new NamedPipeClientStream(".", SensorsPipe.Name, PipeDirection.In);
+            pipe.Connect(200);
+            using var reader = new StreamReader(pipe);
+            return SensorsPipe.ParseCpuTemp(reader.ReadLine());
+        }
+        catch (Exception) { return null; }
+    }
 
+    private double? GetCpuTemperature()
+    {
+        var fromHelper = ReadSensorsPipe();
+        if (fromHelper.HasValue) return fromHelper;
+
+        // Source 2: ACPI thermal zone (laptops / OEM boards). Disabled after its first
+        // failure: firmware without a zone reports "Not supported" forever.
+        if (_cpuTempSearcher == null || _acpiTempBroken) return null;
+        try
+        {
             foreach (ManagementObject obj in _cpuTempSearcher.Get())
             {
                 // CurrentTemperature is in tenths of Kelvin
                 if (obj["CurrentTemperature"] is uint tempKelvinTenths)
                 {
-                    double tempKelvin = tempKelvinTenths / 10.0;
-                    double tempCelsius = tempKelvin - 273.15;
+                    double tempCelsius = tempKelvinTenths / 10.0 - 273.15;
                     if (tempCelsius > -50 && tempCelsius < 150) // Sanity check
                         return tempCelsius;
                 }
@@ -354,33 +396,71 @@ public sealed class HardwareMonitoringService : IMetricsService
         }
         catch (Exception ex)
         {
-            Logger.Log($"[HardwareMonitoringService] CPU temp error: {ex.Message}");
+            _acpiTempBroken = true;
+            Logger.Log($"[HardwareMonitoringService] ACPI CPU temp unavailable ({ex.Message}); using UbarSensors helper only.");
             return null;
         }
     }
 
+    // ---- NVML (NVIDIA driver library, no admin needed) ----
+    [DllImport("nvml.dll", EntryPoint = "nvmlInit_v2")] private static extern int NvmlInit();
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetHandleByIndex_v2")] private static extern int NvmlGetHandle(uint index, out IntPtr device);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetTemperature")] private static extern int NvmlGetTemp(IntPtr device, int sensor, out uint temp);
+
+    private IntPtr _nvmlDevice;
+    private bool _nvmlTried;
+
     private double? GetGpuTemperature()
     {
-        // WMI doesn't expose GPU temp directly in Win32_VideoController
-        // Would need NVAPI/ADL or OpenHardwareMonitor for this
-        // For now, return null - can be extended with vendor-specific APIs
-        try
+        if (_gpuVendor != GpuVendor.Nvidia) return null; // AMD/Intel: no non-admin API (shortcut: add ADLX when needed)
+        if (!_nvmlTried)
         {
-            // Try to read from WMI thermal zones for GPU
-            var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature WHERE InstanceName LIKE '%GPU%' OR InstanceName LIKE '%VIDEO%'");
-            foreach (ManagementObject obj in searcher.Get())
+            _nvmlTried = true;
+            try
             {
-                if (obj["CurrentTemperature"] is uint tempKelvinTenths)
-                {
-                    double tempKelvin = tempKelvinTenths / 10.0;
-                    double tempCelsius = tempKelvin - 273.15;
-                    if (tempCelsius > -50 && tempCelsius < 150)
-                        return tempCelsius;
-                }
+                // Index 0 = the first NVIDIA GPU, which is the DXGI primary on single-GPU systems.
+                if (NvmlInit() != 0 || NvmlGetHandle(0, out _nvmlDevice) != 0) _nvmlDevice = IntPtr.Zero;
+            }
+            catch (Exception ex)
+            {
+                _nvmlDevice = IntPtr.Zero;
+                Logger.Log($"[HardwareMonitoringService] NVML unavailable: {ex.Message}");
             }
         }
-        catch { }
-        return null;
+        if (_nvmlDevice == IntPtr.Zero) return null;
+        return NvmlGetTemp(_nvmlDevice, 0 /* NVML_TEMPERATURE_GPU */, out uint t) == 0 ? t : null;
+    }
+
+    // ---- Network throughput ----
+    private long _prevRx = -1, _prevTx = -1;
+    private long _prevNetTicks;
+    private double _netDown, _netUp;
+
+    private void UpdateNetworkRates()
+    {
+        long rx = 0, tx = 0;
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+                var s = nic.GetIPStatistics();
+                rx += s.BytesReceived;
+                tx += s.BytesSent;
+            }
+        }
+        catch (Exception) { return; }
+
+        long now = Environment.TickCount64;
+        if (_prevRx >= 0 && now > _prevNetTicks)
+        {
+            double secs = (now - _prevNetTicks) / 1000.0;
+            // Clamp at 0: an adapter going down makes the totals drop.
+            _netDown = Math.Max(0, (rx - _prevRx) / secs);
+            _netUp = Math.Max(0, (tx - _prevTx) / secs);
+        }
+        _prevRx = rx; _prevTx = tx; _prevNetTicks = now;
     }
 
     private double? GetGpuUsage()

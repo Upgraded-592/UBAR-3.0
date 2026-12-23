@@ -11,6 +11,7 @@
     <Deploy Solution="*|ARM32" />
     <Deploy Solution="*|x64" />
   </Project>
+  <Project Path="UbarSensors/UbarSensors.csproj" />
   <Project Path="UbarShared/UbarShared.csproj">
     <Platform Solution="*|x64" Project="x64" />
   </Project>

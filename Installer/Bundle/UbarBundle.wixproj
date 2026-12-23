@@ -1,0 +1,18 @@
+<!-- UBAR-Setup.exe: installs the PawnIO driver (if missing) and then UBAR-Setup.msi. Built by ..\build-msi.ps1. -->
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputType>Bundle</OutputType>
+    <OutputName>UBAR-Setup</OutputName>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">3.0.0</ProductVersion>
+    <DefineConstants>ProductVersion=$(ProductVersion)</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Bal.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\UbarInstaller.wixproj" />
+  </ItemGroup>
+</Project>

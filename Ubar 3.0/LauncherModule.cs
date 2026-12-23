@@ -29,25 +29,18 @@ public sealed class LauncherModule : IUbarModule
 
         // 1. Branding
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        Brush accentBrush;
-        try { accentBrush = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"]; }
-        catch { accentBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 120, 212)); }
-
-        brand.Children.Add(new FontIcon
+        brand.Children.Add(UiTokens.Bind(UiTokens.Icon(new FontIcon
         {
             Glyph = "\uE704",
             FontFamily = new FontFamily("Segoe Fluent Icons"),
-            Foreground = accentBrush,
-            FontSize = 16,
-        });
-        brand.Children.Add(new TextBlock
+        }, 4), x => x.Foreground = UiTokens.AccentBrush));
+        brand.Children.Add(UiTokens.Text(new TextBlock
         {
             Text = "UBAR 3.0",
             FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            FontSize = 14,
             CharacterSpacing = 60,
             VerticalAlignment = VerticalAlignment.Center,
-        });
+        }, 2));
         host.Children.Add(brand);
 
         // 2. Divider
@@ -64,6 +57,10 @@ public sealed class LauncherModule : IUbarModule
         host.Children.Add(_launchersPanel);
 
         RefreshButtons();
+        UiTokens.Changed += () => { if (UiTokens.Current.LauncherRunningDots != _dotsShown) RefreshButtons(); };
+        _runningTimer = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().CreateTimer();
+        _runningTimer.Interval = TimeSpan.FromSeconds(3);
+        _runningTimer.Tick += (_, _) => UpdateRunningDots();
 
         return host;
     }
@@ -77,22 +74,52 @@ public sealed class LauncherModule : IUbarModule
             ? LauncherAppService.MergeWithDefaults(saved)
             : LauncherAppDefaults.CreateDefaultApps().ToList();
 
+        _running.Clear();
+        _dotsShown = UiTokens.Current.LauncherRunningDots;
         foreach (var app in apps.Where(a => a.IsVisible))
         {
             var btn = MakeLauncherButton(app, (s, e) => Launch(app));
-            _launchersPanel.Children.Add(btn);
+            var exe = Path.GetExtension(app.Command).Equals(".exe", StringComparison.OrdinalIgnoreCase)
+                ? Path.GetFileNameWithoutExtension(app.Command) : null;
+            if (!_dotsShown || exe == null) { _launchersPanel.Children.Add(btn); continue; }
+
+            var dot = new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 4, Height = 4, Fill = UiTokens.AccentBrush, IsHitTestVisible = false,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 0, -3), Visibility = Visibility.Collapsed,
+            };
+            var cell = new Grid();
+            cell.Children.Add(btn);
+            cell.Children.Add(dot);
+            _launchersPanel.Children.Add(cell);
+            _running.Add((exe, dot));
         }
+        UpdateRunningDots();
+    }
+
+    // Running indicators: only launchers whose command is an .exe can be matched to a process name.
+    private readonly List<(string Exe, FrameworkElement Dot)> _running = new();
+    private bool _dotsShown;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _runningTimer;
+
+    private void UpdateRunningDots()
+    {
+        if (_running.Count == 0) return;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in Process.GetProcesses()) { names.Add(p.ProcessName); p.Dispose(); }
+        foreach (var (exe, dot) in _running)
+            dot.Visibility = names.Contains(exe) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private Button MakeLauncherButton(LauncherApp app, RoutedEventHandler click)
     {
-        var btn = new Button
+        var btn = UiTokens.Round(new Button
         {
             Background = null,
             BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(4),
             Padding = new Thickness(6),
-        };
+        }, 4);
 
         if (!string.IsNullOrWhiteSpace(app.ImagePath))
         {
@@ -136,12 +163,11 @@ public sealed class LauncherModule : IUbarModule
 
     private static FontIcon CreateFontIcon(string glyph)
     {
-        return new FontIcon
+        return UiTokens.Icon(new FontIcon
         {
             Glyph = glyph,
             FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 15,
-        };
+        }, 3);
     }
 
     private static string ResolveImagePath(string imagePath)
@@ -176,8 +202,8 @@ public sealed class LauncherModule : IUbarModule
         return imagePath;
     }
 
-    public void OnEnabled() { }
-    public void OnDisabled() { }
+    public void OnEnabled() => _runningTimer?.Start();
+    public void OnDisabled() => _runningTimer?.Stop();
     public void Dispose() { }
 
     private void Launch(LauncherApp app)

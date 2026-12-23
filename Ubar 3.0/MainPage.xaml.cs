@@ -18,9 +18,7 @@ namespace Ubar3;
 
 public sealed partial class MainPage : Page
 {
-    private bool _isHiddenForFullscreen;
     private IntPtr _barHwnd = IntPtr.Zero;
-    private readonly DispatcherTimer _fullscreenTimer;
     private bool _isBuildingModules;
     private readonly List<LauncherApp> _launcherApps = new();
 
@@ -30,6 +28,9 @@ public sealed partial class MainPage : Page
         Logger.Log($"[{DateTime.Now:HH:mm:ss.fff}] MainPage constructor called");
 
         LoadLauncherApps();
+
+        ApplyBarAppearance();
+        UiTokens.Changed += ApplyBarAppearance;
 
         Loaded += (_, _) =>
         {
@@ -48,11 +49,83 @@ public sealed partial class MainPage : Page
 
         App.Modules.LayoutChanged += BuildModules;
         BuildModules();
-
-        _fullscreenTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _fullscreenTimer.Tick += (s, e) => CheckFullscreenAndToggleBar();
-        _fullscreenTimer.Start();
     }
+
+    // Bar-level appearance tokens (the XAML values are only the initial look); re-run on every settings change.
+    private bool? _separatorsShown;
+
+    private void ApplyBarAppearance()
+    {
+        var a = UiTokens.Current;
+        RootBar.Height = UiTokens.BarHeight;
+        RootBar.Padding = new Thickness(a.BarPaddingX, 0, a.BarPaddingX, 0);
+        RootBar.Background = UiTokens.BarBackground;
+        RootBar.BorderThickness = new Thickness(0, 0, 0, a.ShowBarBorder ? 1 : 0);
+        LeftSlot.Spacing = a.ZoneSpacing;
+        RightSlot.Spacing = a.ZoneSpacing;
+        CenterSlot.Spacing = a.CenterSpacing;
+        if (_separatorsShown is bool shown && shown != a.GroupSeparators) BuildModules(); // separators are built with the layout
+        _separatorsShown = a.GroupSeparators;
+        RequestedTheme = UiTokens.General.Theme switch
+        {
+            "Light" => ElementTheme.Light,
+            "Dark" => ElementTheme.Dark,
+            _ => ElementTheme.Default,
+        };
+        UpdateBeat();
+    }
+
+    // ---- music-reactive gradient: the middle stop jumps on a beat and eases back ----
+    private DispatcherQueueTimer? _beatTimer;
+    private IAudioMeterInformation? _beatMeter;
+    private double _beatAvg, _beatLevel;
+
+    private void UpdateBeat()
+    {
+        var a = UiTokens.Current;
+        if (!a.BarGradientBeat || a.BarGradientEnd.Length == 0)
+        {
+            _beatTimer?.Stop();
+            _beatMeter = null;
+            UiTokens.BarBackground.GradientStops[1].Offset = 0.5;
+            return;
+        }
+        if (_beatTimer == null)
+        {
+            _beatTimer = DispatcherQueue.CreateTimer();
+            _beatTimer.Interval = TimeSpan.FromMilliseconds(33);
+            _beatTimer.Tick += (_, _) => BeatTick();
+        }
+        _beatTimer.Start();
+    }
+
+    private void BeatTick()
+    {
+        // shortcut: keeps the meter of the output that was default when it started; reset on error only. Re-open on device change if users switch outputs mid-song.
+        try { _beatMeter ??= AudioDevices.GetMeter(AudioDevices.Flow.Render); } catch { _beatMeter = null; }
+        if (_beatMeter == null || _beatMeter.GetPeakValue(out float peak) != 0) { _beatMeter = null; return; }
+        _beatLevel = BeatStep(ref _beatAvg, _beatLevel, peak);
+        UiTokens.BarBackground.GradientStops[1].Offset = 0.15 + 0.7 * _beatLevel;
+    }
+
+    /// <summary>Beat level 0..1 from one peak reading: how far the peak rises above its recent average (about 0.7 s).</summary>
+    internal static double BeatStep(ref double avg, double level, float peak)
+    {
+        avg = avg * 0.95 + peak * 0.05;
+        double hit = avg < 0.01 ? 0 : Math.Clamp((peak / avg - 1) * 2, 0, 1);
+        return Math.Max(hit, level * 0.88); // fast rise, ~0.5 s fall
+    }
+
+    // Modules that belong together; with GroupSeparators on, a line goes between neighbours of different groups.
+    private static int GroupOf(string id) => id switch
+    {
+        "launcher" or "appswitcher" or "activeapp" => 0,
+        "cpu" or "ram" or "gpu" or "vram" or "cputemp" or "gputemp" or "network" or "disk" => 1,
+        "volume" or "mic" or "privacy" or "bluetooth" or "wifi" or "battery" or "powermode" => 2,
+        "clock" or "calendar" or "weather" or "focus" => 3,
+        "music" => 4,
+        _ => 5,
+    };
 
     private void BuildModules()
     {
@@ -73,6 +146,7 @@ public sealed partial class MainPage : Page
             RightSlot.Children.Clear();
             Logger.Log($"[{DateTime.Now:HH:mm:ss.fff}] BuildModules panels cleared");
 
+            var lastGroup = new Dictionary<Panel, int>();
             foreach (var slot in sorted)
             {
                 var view = WrapModuleForLayout(slot);
@@ -84,6 +158,16 @@ public sealed partial class MainPage : Page
                     ModuleAlignment.Center => CenterSlot,
                     _ => RightSlot,
                 };
+                int group = GroupOf(slot.Module.Id);
+                if (UiTokens.Current.GroupSeparators && panel.Children.Count > 0 && lastGroup.TryGetValue(panel, out var prev) && prev != group)
+                    panel.Children.Add(new Border
+                    {
+                        BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SystemControlBackgroundChromeMediumLowBrush"],
+                        BorderThickness = new Thickness(1, 0, 0, 0),
+                        Height = 20,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    });
+                lastGroup[panel] = group;
                 panel.Children.Add(view);
                 Logger.Log($"[{DateTime.Now:HH:mm:ss.fff}] BuildModules Added {slot.Module.Id} to {panel.Name}, panel children={panel.Children.Count}");
             }
@@ -220,6 +304,25 @@ public sealed partial class MainPage : Page
         BarContextFlyout.Items.Add(showAll);
 
         BarContextFlyout.Items.Add(new MenuFlyoutSeparator());
+
+        var profiles = new MenuFlyoutSubItem
+        {
+            Text = "Switch profile",
+            Icon = new FontIcon { Glyph = "", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe Fluent Icons") },
+        };
+        foreach (var name in ProfileService.List())
+        {
+            var item = new MenuFlyoutItem { Text = name };
+            item.Click += (_, _) =>
+            {
+                string? error = ProfileService.Apply(name);
+                if (error != null) Logger.Log($"[MainPage] Profile switch failed: {error}");
+            };
+            profiles.Items.Add(item);
+        }
+        if (profiles.Items.Count == 0)
+            profiles.Items.Add(new MenuFlyoutItem { Text = "No profiles yet: save one in Settings", IsEnabled = false });
+        BarContextFlyout.Items.Add(profiles);
 
         var settingsItem = new MenuFlyoutItem
         {
@@ -580,7 +683,7 @@ var panel = new StackPanel { Spacing = 12, Width = 1500, Margin = new Thickness(
         RebuildModules();
         modulesPanel.Children.Add(modulesList);
 
-        var resetModulesBtn = new Button { Content = "Reset Layout to Default", Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 17, 35)) };
+        var resetModulesBtn = new Button { Content = "Reset Layout to Default", Foreground = new SolidColorBrush(UiTokens.DangerColor) };
         resetModulesBtn.Click += (s, e) =>
         {
             App.Modules.ReorderCommit();
@@ -597,7 +700,7 @@ var panel = new StackPanel { Spacing = 12, Width = 1500, Margin = new Thickness(
         var buttonPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Margin = new Thickness(0, 12, 0, 0) };
         var saveBtn = new Button { Content = "Save", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         var cancelBtn = new Button { Content = "Cancel" };
-        var deleteAllBtn = new Button { Content = "Delete All", Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 17, 35)) };
+        var deleteAllBtn = new Button { Content = "Delete All", Foreground = new SolidColorBrush(UiTokens.DangerColor) };
         buttonPanel.Children.Add(deleteAllBtn);
         buttonPanel.Children.Add(saveBtn);
         buttonPanel.Children.Add(cancelBtn);
@@ -678,38 +781,4 @@ var panel = new StackPanel { Spacing = 12, Width = 1500, Margin = new Thickness(
         await tcs.Task;
     }
 
-    private void CheckFullscreenAndToggleBar()
-    {
-        try
-        {
-            IntPtr fgHwnd = Win32Interop.GetForegroundWindow();
-            if (fgHwnd == IntPtr.Zero || fgHwnd == _barHwnd) { SetBarHidden(false); return; }
-
-            if (!Win32Interop.GetWindowRect(fgHwnd, out Win32Interop.RECT fgRect)) { SetBarHidden(false); return; }
-
-            IntPtr monitor = Win32Interop.MonitorFromWindow(fgHwnd, Win32Interop.MONITOR_DEFAULTTONEAREST);
-            if (monitor == IntPtr.Zero) { SetBarHidden(false); return; }
-
-            var mi = new Win32Interop.MONITORINFO { cbSize = Marshal.SizeOf<Win32Interop.MONITORINFO>() };
-            if (!Win32Interop.GetMonitorInfo(monitor, ref mi)) { SetBarHidden(false); return; }
-
-            bool fs = fgRect.Left <= mi.rcMonitor.Left && fgRect.Top <= mi.rcMonitor.Top
-                   && fgRect.Right >= mi.rcMonitor.Right && fgRect.Bottom >= mi.rcMonitor.Bottom;
-            SetBarHidden(fs);
-        }
-        catch (Exception ex) { Logger.Log($"[{DateTime.Now:HH:mm:ss.fff}] CheckFullscreen error: {ex.Message}"); }
-    }
-
-    private void SetBarHidden(bool hide)
-    {
-        if (hide == _isHiddenForFullscreen) return;
-        _isHiddenForFullscreen = hide;
-        if (_barHwnd == IntPtr.Zero) return;
-        if (hide)
-            Win32Interop.SetWindowPos(_barHwnd, IntPtr.Zero, 0, 0, 0, 0,
-                Win32Interop.SWP_NOMOVE | Win32Interop.SWP_NOSIZE | Win32Interop.SWP_NOZORDER | Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_HIDEWINDOW);
-        else
-            Win32Interop.SetWindowPos(_barHwnd, IntPtr.Zero, 0, 0, 0, 0,
-                Win32Interop.SWP_NOMOVE | Win32Interop.SWP_NOSIZE | Win32Interop.SWP_NOZORDER | Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_SHOWWINDOW | Win32Interop.SWP_NOOWNERZORDER);
-    }
 }

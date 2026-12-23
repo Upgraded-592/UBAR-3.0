@@ -15,6 +15,8 @@ internal static class Logger
     private static string GetLogPath()
     {
         if (_logPath != null) return _logPath;
+        if (Environment.GetEnvironmentVariable("UBAR_STATE_DIR") is { Length: > 0 } stateDir)
+            return _logPath = Path.Combine(stateDir, "ubar.log"); // dev/test run: keep its log apart too
         try
         {
             var localFolder = ApplicationData.Current.LocalFolder;

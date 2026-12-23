@@ -20,7 +20,13 @@ using static Microsoft.UI.Colors;
 
 namespace Ubar3;
 
-public sealed class MusicPlayerWindow : Window
+/// <summary>What MusicModule needs from whichever music flyout it opened.</summary>
+internal interface IMusicFlyout
+{
+    void UpdateSession(GlobalSystemMediaTransportControlsSession? session);
+}
+
+public sealed class MusicPlayerWindow : Window, IMusicFlyout
 {
     private Image? _albumArt;
     private TextBlock? _titleText;
@@ -36,7 +42,6 @@ public sealed class MusicPlayerWindow : Window
     private TextBlock? _lyricsAttribution;
     private GlobalSystemMediaTransportControlsSession? _currentSession;
     private FrameworkElement _musicWidget;
-    private bool _updatingProcess;
     private bool _isDrifting;
     private DispatcherQueueTimer? _progTimer;
 
@@ -54,8 +59,13 @@ public sealed class MusicPlayerWindow : Window
     private string? _lyricsLoadedTrackKey;
     private string? _lyricsLoadingTrackKey;
     private bool _metadataUpdateInProgress;
+    private bool _metadataDirty;
     private bool _isClosed;
-    private string _lastLyricsProvider = "Unknown";
+    private int _lastSungCount = -1;
+    private System.Threading.CancellationTokenSource? _lyricsCts;
+    // Refreshed by the 250 ms tick and session events; the karaoke tick reads only these.
+    private GlobalSystemMediaTransportControlsSessionTimelineProperties? _cachedTimeline;
+    private bool _cachedPlaying;
     private readonly LyricsProviderManager _lyricsProviderManager = new();
 
     public MusicPlayerWindow(
@@ -63,32 +73,11 @@ public sealed class MusicPlayerWindow : Window
     {
         _currentSession = currentSession;
         _musicWidget = musicWidget;
-        
-        var point = _musicWidget.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+        _activeKaraokeBrush = new SolidColorBrush(LimeGreen);
+        _inactiveKaraokeBrush = new SolidColorBrush(White);
 
-        var x = (int)(point.X + (_musicWidget.ActualWidth / 2) - 325);
-        x = Math.Clamp(
-            x, 
-            0, 
-            DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary)
-                .WorkArea.Width - 650
-        );
-
-        AppWindow.Move(new Windows.Graphics.PointInt32(
-            (int)x, 
-            (int)point.Y + (int)_musicWidget.ActualHeight + 10
-        )
-        );
+        PlaceBelow(this, _musicWidget, 650, 325);
         Title = "Music Player";
-
-        var presenter = AppWindow.Presenter as OverlappedPresenter;
-        presenter?.IsAlwaysOnTop = true;
-        presenter?.SetBorderAndTitleBar(false, false);
-        presenter?.IsResizable = false;
-        presenter?.IsMaximizable = false;
-        presenter?.IsMinimizable = false;
-
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(650, 325));
 
         Activated += MusicPlayerWindow_Activated;
         Closed += MusicPlayerWindow_Closed;
@@ -98,22 +87,55 @@ public sealed class MusicPlayerWindow : Window
         UpdateUI();
         StartKaraokeTimer();
 
-        _activeKaraokeBrush = new SolidColorBrush(LimeGreen);
-        _inactiveKaraokeBrush = new SolidColorBrush(White);
-
-        // Progress updates are cheap and do not fetch media metadata.
+        // The slider only needs a few updates a second. This tick is also what refreshes the
+        // cached timeline the 33 ms karaoke tick extrapolates from, so that tick makes no WinRT calls.
         _progTimer = DispatcherQueue.GetForCurrentThread()?.CreateTimer();
         if (_progTimer != null)
         {
-            _progTimer.Interval = TimeSpan.FromMilliseconds(22.22);
+            _progTimer.Interval = TimeSpan.FromMilliseconds(250);
             _progTimer.Tick += (_, _) => UpdateProgressDisplay();
             _progTimer.Start();
         }
     }
 
+    /// <summary>
+    /// Borderless, always-on-top flyout centred under the bar widget, kept inside the work area.
+    /// Size is in DIPs.
+    /// </summary>
+    internal static void PlaceBelow(Window window, FrameworkElement widget, double widthDip, double heightDip)
+    {
+        // TransformToVisual gives DIPs relative to the bar's client area; AppWindow.Move/Resize
+        // take physical screen pixels. Scale by the bar's DPI and add the bar window's screen origin.
+        var point = widget.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+        var xamlRoot = widget.XamlRoot;
+        double scale = xamlRoot?.RasterizationScale ?? 1.0;
+        var barOrigin = new Windows.Graphics.PointInt32(0, 0);
+        if (xamlRoot?.ContentIslandEnvironment is { } island)
+            barOrigin = AppWindow.GetFromWindowId(island.AppWindowId)?.Position ?? barOrigin;
+
+        int centerX = barOrigin.X + (int)((point.X + widget.ActualWidth / 2) * scale);
+        int top = barOrigin.Y + (int)((point.Y + widget.ActualHeight + 10) * scale);
+
+        var work = DisplayArea.GetFromPoint(new Windows.Graphics.PointInt32(centerX, top), DisplayAreaFallback.Nearest).WorkArea;
+        int width = Math.Min((int)Math.Round(widthDip * scale), work.Width);
+        int height = Math.Min((int)Math.Round(heightDip * scale), work.Y + work.Height - top);
+        int x = Math.Max(work.X, Math.Min(centerX - width / 2, work.X + work.Width - width));
+
+        window.AppWindow.Move(new Windows.Graphics.PointInt32(x, top));
+
+        var presenter = window.AppWindow.Presenter as OverlappedPresenter;
+        presenter?.IsAlwaysOnTop = true;
+        presenter?.SetBorderAndTitleBar(false, false);
+        presenter?.IsResizable = false;
+        presenter?.IsMaximizable = false;
+        presenter?.IsMinimizable = false;
+
+        window.AppWindow.Resize(new Windows.Graphics.SizeInt32(width, height));
+    }
+
     private void MusicPlayerWindow_Activated(object sender, WindowActivatedEventArgs args)
     {
-        if (args.WindowActivationState == WindowActivationState.Deactivated)
+        if (args.WindowActivationState == WindowActivationState.Deactivated && !_isClosed)
         {
             Close();
         }
@@ -129,6 +151,9 @@ public sealed class MusicPlayerWindow : Window
         _karTimer?.Stop();
         _karTimer = null;
 
+        _lyricsCts?.Cancel();
+        _lyricsCts = null;
+
         UnsubscribeFromSession(_currentSession);
         _currentSession = null;
     }
@@ -140,6 +165,7 @@ public sealed class MusicPlayerWindow : Window
 
         UnsubscribeFromSession(_currentSession);
         _currentSession = newSession;
+        _cachedTimeline = null;
         _lastTrackKey = null;
         _displayedLineIndex = -1;
         _lastDisplayedWordIndex = -2;
@@ -194,7 +220,7 @@ public sealed class MusicPlayerWindow : Window
         {
             UpdateProgressDisplay();
             UpdateKaraokeDisplay();
-            UpdatePlaybackButton();
+            buttonContentSet();
         });
     }
 
@@ -202,59 +228,63 @@ public sealed class MusicPlayerWindow : Window
     {
         _ = UpdateUIAsync();
         UpdateProgressDisplay();
-        UpdatePlaybackButton();
+        buttonContentSet();
+    }
+
+    // Re-reads the session timeline and play state into the cache. Never throws.
+    private void RefreshTimelineCache()
+    {
+        try
+        {
+            var session = _currentSession;
+            if (session == null)
+            {
+                _cachedTimeline = null;
+                return;
+            }
+            _cachedTimeline = session.GetTimelineProperties();
+            _cachedPlaying = session.GetPlaybackInfo().PlaybackStatus ==
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+        }
+        catch (Exception ex)
+        {
+            // The media session can disappear while Windows is changing tracks.
+            Logger.Log($"[MusicPlayer] Timeline read failed: {ex.Message}");
+            _cachedTimeline = null;
+        }
     }
 
     private void UpdateProgressDisplay() //just because its there, i added other things :)
     {
-        if (_isClosed || _currentSession == null || _progressBar == null || _isDrifting)
+        if (_isClosed)
             return;
 
-        buttonContentSet();
+        RefreshTimelineCache();
 
-        try
-        {
-            var timeline = _currentSession.GetTimelineProperties();
-            if (timeline.EndTime <= TimeSpan.Zero)
-                return;
-
-            var position = GetPlaybackPosition();
-            double value = Math.Clamp(position.TotalSeconds / timeline.EndTime.TotalSeconds * 100.0, 0, 100);
-
-            _updatingProcess = true;
-            _progressBar.Value = value;
-            _updatingProcess = false;
-        }
-        catch
-        {
-            _updatingProcess = false;
-        }
-
-    }
-
-    private void UpdatePlaybackButton()
-    {
-        if (_playSong == null || _currentSession == null)
+        var timeline = _cachedTimeline;
+        if (_progressBar == null || _isDrifting || timeline == null || timeline.EndTime <= TimeSpan.Zero)
             return;
 
-        try
-        {
-            _playSong.Content = _currentSession.GetPlaybackInfo().PlaybackStatus ==
-                GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing ? "Ⅱ" : "▶";
-        }
-        catch
-        {
-            // The media session can disappear while Windows is changing tracks.
-        }
+        var position = GetPlaybackPosition();
+        _progressBar.Value = Math.Clamp(position.TotalSeconds / timeline.EndTime.TotalSeconds * 100.0, 0, 100);
     }
 
     private async Task UpdateUIAsync()
     {
         var session = _currentSession;
-        if (_isClosed || session == null || _metadataUpdateInProgress)
+        if (_isClosed || session == null)
             return;
 
+        // A second MediaPropertiesChanged during the awaits below (Spotify sends title, then art)
+        // must not be lost: mark it and run once more when this pass finishes.
+        if (_metadataUpdateInProgress)
+        {
+            _metadataDirty = true;
+            return;
+        }
+
         _metadataUpdateInProgress = true;
+        _metadataDirty = false;
         try
         {
             var properties = await session.TryGetMediaPropertiesAsync();
@@ -292,33 +322,36 @@ public sealed class MusicPlayerWindow : Window
                 }
 
                 _lyricsLoadedTrackKey = null;
+                _lyricsCts?.Cancel();
+                _lyricsCts = null;
+                _lyricsLoadingTrackKey = null;
+                if (_lyricsAttribution != null)
+                    _lyricsAttribution.Text = "";
+
+                if (string.IsNullOrWhiteSpace(properties.Title) || string.IsNullOrWhiteSpace(properties.Artist))
+                    ShowLyricsMessage("No lyrics: this player does not report a title and artist.");
             }
 
             if (trackChanged &&
                 !string.IsNullOrWhiteSpace(properties.Title) &&
-                !string.IsNullOrWhiteSpace(properties.Artist) &&
-                _lyricsLoadingTrackKey != trackKey &&
-                _lyricsLoadedTrackKey != trackKey)
+                !string.IsNullOrWhiteSpace(properties.Artist))
             {
                 _lyricsLoadingTrackKey = trackKey;
-
-                var timeline = session.GetTimelineProperties();
+                _lyricsCts = new System.Threading.CancellationTokenSource();
 
                 _ = LoadLyricsForTrackAsync(
                     properties.Title,
                     properties.Artist,
                     properties.AlbumTitle ?? string.Empty,
-                    timeline.EndTime > TimeSpan.Zero
-                        ? timeline.EndTime.TotalSeconds
-                        : null,
-                    trackKey);
+                    trackKey,
+                    _lyricsCts.Token);
             }
 
             if (_titleText != null)
-                _titleText.Text = string.IsNullOrWhiteSpace(properties.Title) ? "Go on, play smthng... OR ELSE >:)" : properties.Title;
+                _titleText.Text = string.IsNullOrWhiteSpace(properties.Title) ? "Nothing playing" : properties.Title;
 
             if (_artistText != null)
-                _artistText.Text = string.IsNullOrWhiteSpace(properties.Artist) ? "Who dis shithead?" : properties.Artist;
+                _artistText.Text = properties.Artist ?? "";
 
             if (_albumArt != null && properties.Thumbnail != null)
             {
@@ -333,69 +366,64 @@ public sealed class MusicPlayerWindow : Window
                 _albumArt.Source = null;
             }
 
-            UpdatePlaybackButton();
+            buttonContentSet();
             UpdateProgressDisplay();
             UpdateKaraokeDisplay();
         }
-        catch
+        catch (Exception ex)
         {
             // Media sessions can disappear during track changes; the next event retries. You found the secret PISSFISH
+            Logger.Log($"[MusicPlayer] Metadata update failed: {ex.Message}");
         }
         finally
         {
             _metadataUpdateInProgress = false;
         }
+
+        if (_metadataDirty && !_isClosed)
+            _ = UpdateUIAsync();
     }
-    private static bool IsValidSpotifyTrackId(string? trackId)
+
+    private void ShowLyricsMessage(string message)
     {
-        return trackId is { Length: 22 }
-            && trackId.All(char.IsLetterOrDigit);
+        _karWords.Clear();
+        _displayedLineRuns.Clear();
+        _displayedLineWordIndices.Clear();
+        _displayedLineIndex = -1;
+        _lastDisplayedWordIndex = -2;
+        if (_lyricsText == null)
+            return;
+        _lyricsText.Blocks.Clear();
+        _lyricsText.Blocks.Add(new Paragraph
+        {
+            Inlines = { new Run { Text = message, Foreground = _inactiveKaraokeBrush } }
+        });
     }
 
-    private async Task<string?> GetSpotifyTrackIdAsync(
-        string title,
-        string artist)
-    {
-        // 1. Try Linked first.
-        string? spotifyId =
-            await LinkedUbar.GetLinkedSpotifyTrackIdAsync(title, artist);
-
-        if (IsValidSpotifyTrackId(spotifyId))
-            return spotifyId;
-
-        return null;
-    }
-
-
-    private async Task<List<KaraokeWord>?> FetchKaraokeWordsAsync(string title, string artist, string albumTitle)
-    {
-        string? spotifyId = await GetSpotifyTrackIdAsync(title, artist);
-        var result = await _lyricsProviderManager.GetLyricsAsync(
-            title,
-            artist,
-            string.Empty,
-            spotifyId);
-        _lastLyricsProvider = result?.Provider ?? "Sowwy, no one cared enough to do shit";
-        return result?.Words;
-    }
 
     private async Task LoadLyricsForTrackAsync(
         string title,
         string artist,
         string albumTitle,
-        double? durationSeconds,
-        string trackKey)
+        string trackKey,
+        System.Threading.CancellationToken cancellationToken)
     {
         try
         {
-            string? spotifyId = await GetSpotifyTrackIdAsync(title, artist);
+            // Debounces rapid skips, and lets the player publish the new track's length:
+            // at the metadata event the timeline can still hold the previous track's EndTime.
+            await Task.Delay(600, cancellationToken);
+            RefreshTimelineCache();
+            double? durationSeconds = _cachedTimeline is { } t && t.EndTime > TimeSpan.Zero
+                ? t.EndTime.TotalSeconds
+                : null;
 
             var candidate = await _lyricsProviderManager.GetLyricsAsync(
                 title,
                 artist,
                 albumTitle,
-                spotifyId,
-                durationSeconds: durationSeconds);
+                durationSeconds: durationSeconds,
+                cancellationToken: cancellationToken);
 
             if (_isClosed || _lastTrackKey != trackKey)
                 return;
@@ -415,31 +443,16 @@ public sealed class MusicPlayerWindow : Window
 
             else
             {
-                if (_lyricsText != null)
-                {
-                    _lyricsText.Blocks.Clear();
-
-                    _lyricsText.Blocks.Add(new Paragraph
-                    {
-                        Inlines =
-                        {
-                            new Run
-                            {
-                                Text = candidate?.SyncLevel == LyricsSyncLevel.Static
-                                    ? "Plain lyrics found, but synchronization is unavailable."
-                                    : "No synchronized lyrics found.",
-                                Foreground = new SolidColorBrush(White)
-                            }
-                        }
-                    });
-                }
+                ShowLyricsMessage(candidate?.SyncLevel == LyricsSyncLevel.Static
+                    ? "Plain lyrics found, but synchronization is unavailable."
+                    : "No synchronized lyrics found.");
 
                 if (_lyricsAttribution != null)
                 {
                     _lyricsAttribution.Text = candidate == null
-                        ? "Sowwy, no one cared enough to do shit"
+                        ? "No source had lyrics for this track."
                         : candidate.SyncLevel == LyricsSyncLevel.Static
-                            ? "Sowwy, no one wanted to waste time. Maybe you can try creating and sending it to Better Lyrics Unison or Spicy Lyrics."
+                            ? "Only unsynced lyrics exist. You can submit synced ones to Better Lyrics Unison or Spicy Lyrics."
                             : candidate.Attribution;
                 }
             }
@@ -447,12 +460,19 @@ public sealed class MusicPlayerWindow : Window
 
             _displayedLineIndex = -1;
             _lastDisplayedWordIndex = -2;
+            _lastSungCount = -1;
 
             UpdateKaraokeDisplay();
         }
+        catch (OperationCanceledException)
+        {
+            // Track changed or window closed; the newer load owns the display.
+        }
         catch (Exception ex)
         {
-            Debug.WriteLine($"UBAR lyrics error: {ex}");
+            Logger.Log($"[MusicPlayer] Lyrics load failed: {ex.Message}");
+            if (!_isClosed && _lastTrackKey == trackKey)
+                ShowLyricsMessage("No synchronized lyrics found.");
         }
         finally
         {
@@ -464,17 +484,15 @@ public sealed class MusicPlayerWindow : Window
     // position from LastUpdatedTime instead of repeatedly reading a stale snapshot.
     private TimeSpan GetPlaybackPosition()
     {
-        var session = _currentSession;
-        if (session == null)
+        var timeline = _cachedTimeline;
+        if (timeline == null)
             return TimeSpan.Zero;
 
         try
         {
-            var timeline = session.GetTimelineProperties();
             TimeSpan position = timeline.Position;
 
-            if (session.GetPlaybackInfo().PlaybackStatus ==
-                    GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing &&
+            if (_cachedPlaying &&
                 timeline.LastUpdatedTime != default)
             {
                 var sinceUpdate = DateTimeOffset.UtcNow - timeline.LastUpdatedTime;
@@ -502,6 +520,10 @@ public sealed class MusicPlayerWindow : Window
         public double EndTime { get; set; }
         public int LineIndex { get; set; }
         public bool IsPartOfWord { get; set; }
+        // 0 = single singer; 1 = left, 2 = right, 3 = centre (duets/trios).
+        public int Singer { get; set; }
+        // Backing vocal (Spicy "Background", TTML ttm:role="x-bg").
+        public bool IsBackground { get; set; }
     }
 
     private int FindActiveKaraokeWord(double elapsedSeconds)
@@ -542,21 +564,40 @@ public sealed class MusicPlayerWindow : Window
         int activeLineIndex = FindKaraokeLine(elapsedSeconds, activeWordIndex);
 
         if (activeLineIndex < 0)
+        {
+            // Seeked back before the first lyric: drop the line that was showing.
+            if (_displayedLineIndex >= 0)
+            {
+                _lyricsText.Blocks.Clear();
+                _displayedLineRuns.Clear();
+                _displayedLineWordIndices.Clear();
+                _displayedLineIndex = -1;
+                _lastSungCount = -1;
+            }
             return;
+        }
 
         if (activeLineIndex != _displayedLineIndex)
             BuildDisplayedLine(activeLineIndex);
 
-        // Only change foregrounds when the active word changes. Do not clear and
-        // rebuild RichTextBlock on every timer tick.
-        if (activeWordIndex == _lastDisplayedWordIndex)
+        // Words already started stay lit (progressive fill). Only touch foregrounds
+        // when that count changes; do not rebuild the RichTextBlock every tick.
+        int sungCount = 0;
+        for (int i = 0; i < _displayedLineWordIndices.Count; i++)
+        {
+            if (_karWords[_displayedLineWordIndices[i]].StartTime <= elapsedSeconds)
+                sungCount++;
+        }
+
+        if (sungCount == _lastSungCount)
             return;
 
+        _lastSungCount = sungCount;
         _lastDisplayedWordIndex = activeWordIndex;
         for (int i = 0; i < _displayedLineRuns.Count; i++)
         {
-            bool active = _displayedLineWordIndices[i] == activeWordIndex;
-            _displayedLineRuns[i].Foreground = active
+            bool sung = _karWords[_displayedLineWordIndices[i]].StartTime <= elapsedSeconds;
+            _displayedLineRuns[i].Foreground = sung
                 ? _activeKaraokeBrush
                 : _inactiveKaraokeBrush;
         }
@@ -591,6 +632,7 @@ public sealed class MusicPlayerWindow : Window
         _lyricsText.Blocks.Add(paragraph);
         _displayedLineIndex = lineIndex;
         _lastDisplayedWordIndex = -2; // Force active colour to be applied to the new line.
+        _lastSungCount = -1;
     }
 
     private void StartKaraokeTimer()
@@ -600,8 +642,7 @@ public sealed class MusicPlayerWindow : Window
             return;
 
         // 30 FPS is smooth enough for highlighting, without hammering the UI thread.
-        // But I changed it to 60 FPS just because.
-        // Playback time is interpolated from the media timeline, not inferred from ticks.
+        // Playback time is interpolated from the cached media timeline, not inferred from ticks.
         _karTimer.Interval = TimeSpan.FromMilliseconds(33);
         _karTimer.Tick += (_, _) => UpdateKaraokeDisplay();
         _karTimer.Start();
@@ -689,60 +730,26 @@ public sealed class MusicPlayerWindow : Window
 
 //---------------------------------BUTTON ACTIONS-----------------------------\\
 
-        _playSong.Click += async (_, _) =>
+        _playSong.Click += (_, _) => RunSessionAction("play/pause", s => s.TryTogglePlayPauseAsync().AsTask());
+
+        _preSong.Click += (_, _) => RunSessionAction("previous", s => s.TrySkipPreviousAsync().AsTask());
+
+        _nextSong.Click += (_, _) => RunSessionAction("next", s => s.TrySkipNextAsync().AsTask());
+
+        _repeat.Click += (_, _) => RunSessionAction("repeat", s =>
         {
-            if (_currentSession == null)
-                return;
-            
-            var playbackInfo = _currentSession.GetPlaybackInfo();
-            
-            await _currentSession.TryTogglePlayPauseAsync();
-        };
+            _repeatMode = s.GetPlaybackInfo().AutoRepeatMode ?? MediaPlaybackAutoRepeatMode.None;
+            var next = _repeatMode switch
+            {
+                MediaPlaybackAutoRepeatMode.None => MediaPlaybackAutoRepeatMode.List,
+                MediaPlaybackAutoRepeatMode.List => MediaPlaybackAutoRepeatMode.Track,
+                _ => MediaPlaybackAutoRepeatMode.None,
+            };
+            return s.TryChangeAutoRepeatModeAsync(next).AsTask();
+        });
 
-        _preSong.Click += async (_, _) =>
-        {
-            if (_currentSession == null)
-                return;
-
-            await _currentSession.TrySkipPreviousAsync();
-        };
-
-        _nextSong.Click += async (_, _) =>
-        {
-            if (_currentSession == null)
-                return;
-            
-            await _currentSession.TrySkipNextAsync();
-        };
-
-        _repeat.Click += async (_, _) =>
-        {
-            if (_currentSession == null)
-                return;
-            
-            var playbackInfo = _currentSession.GetPlaybackInfo();
-            _repeatMode = playbackInfo.AutoRepeatMode ?? MediaPlaybackAutoRepeatMode.None;
-
-            if (_repeatMode == MediaPlaybackAutoRepeatMode.None){ 
-                await _currentSession.TryChangeAutoRepeatModeAsync(MediaPlaybackAutoRepeatMode.List);
-                }
-            else if (_repeatMode == MediaPlaybackAutoRepeatMode.List){
-
-                await _currentSession.TryChangeAutoRepeatModeAsync(MediaPlaybackAutoRepeatMode.Track);
-                }
-            else{
-                await _currentSession.TryChangeAutoRepeatModeAsync(MediaPlaybackAutoRepeatMode.None);
-                }
-        };
-
-        _shuffle.Click += async (_, _) =>
-        {
-            if (_currentSession == null)
-                return;
-            
-            var playbackInfo = _currentSession.GetPlaybackInfo();
-            await _currentSession.TryChangeShuffleActiveAsync(!(playbackInfo.IsShuffleActive ?? false));
-        };
+        _shuffle.Click += (_, _) => RunSessionAction("shuffle", s =>
+            s.TryChangeShuffleActiveAsync(!(s.GetPlaybackInfo().IsShuffleActive ?? false)).AsTask());
 
         _progressBar = new Slider
         {
@@ -752,43 +759,20 @@ public sealed class MusicPlayerWindow : Window
             Height = 50
         };
 
-
-        _progressBar.ValueChanged += async (_, _) =>
-        {
-            if (_updatingProcess)
-                return;
-
-            if (_currentSession == null)
-                return;
-
-            var timeline = _currentSession.GetTimelineProperties();
-
-            if (timeline.EndTime.TotalSeconds <= 0)
-                return;
-
-            var newPosition = TimeSpan.FromSeconds(
-                _progressBar.Value / 100.0 * timeline.EndTime.TotalSeconds
-            );
-        };
-
         _progressBar.AddHandler(
             UIElement.PointerReleasedEvent,
-            new PointerEventHandler(async (_, _) =>
+            new PointerEventHandler((_, _) =>
             {
                 _isDrifting = false;
-                if (_currentSession == null)
-                    return;
-
-                var timeline = _currentSession.GetTimelineProperties();
-
-                if (timeline.EndTime.TotalSeconds <= 0)
-                    return;
-            
-                var newPosition = TimeSpan.FromSeconds(
-                    _progressBar.Value / 100.0 * timeline.EndTime.TotalSeconds
-                );
-
-                await _currentSession.TryChangePlaybackPositionAsync((long)newPosition.Ticks);
+                double percent = _progressBar.Value;
+                RunSessionAction("seek", s =>
+                {
+                    var timeline = s.GetTimelineProperties();
+                    if (timeline.EndTime.TotalSeconds <= 0)
+                        return Task.CompletedTask;
+                    var newPosition = TimeSpan.FromSeconds(percent / 100.0 * timeline.EndTime.TotalSeconds);
+                    return s.TryChangePlaybackPositionAsync(newPosition.Ticks).AsTask();
+                });
             }),
             true
         );
@@ -800,6 +784,9 @@ public sealed class MusicPlayerWindow : Window
             }),
             true
         );
+        // A drag can end without PointerReleased (capture stolen, cancelled); never leave the slider frozen.
+        _progressBar.PointerCaptureLost += (_, _) => _isDrifting = false;
+        _progressBar.PointerCanceled += (_, _) => _isDrifting = false;
 
         _lyricsText = new RichTextBlock
         {
@@ -807,6 +794,8 @@ public sealed class MusicPlayerWindow : Window
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
             Width = 350,
+            // Fixed height so a one-line lyric followed by a two-line one does not shift the controls.
+            Height = 110,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 12, 0, 8),
@@ -819,7 +808,7 @@ public sealed class MusicPlayerWindow : Window
                     {
                         new Run
                         {
-                            Text = "We haven't gotten any lyrics yet... sowwy :(",
+                            Text = "No lyrics yet",
                             Foreground = new SolidColorBrush(White)
                         }
                     }
@@ -828,7 +817,7 @@ public sealed class MusicPlayerWindow : Window
         };
         _lyricsAttribution = new TextBlock
         {
-            Text = "After all... why not... why not replace myself with the real credits",
+            Text = "",
             FontSize = 10, 
             Opacity = 0.7,
             TextAlignment = TextAlignment.Center,
@@ -913,6 +902,23 @@ public sealed class MusicPlayerWindow : Window
             }
         };
     }
+    // Runs a media command; the session can close mid-call, which must not crash the bar.
+    private async void RunSessionAction(string name, Func<GlobalSystemMediaTransportControlsSession, Task> action)
+    {
+        var session = _currentSession;
+        if (session == null)
+            return;
+        try
+        {
+            await action(session);
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[MusicPlayer] {name} failed: {ex.Message}");
+        }
+    }
+
+    // Called on PlaybackInfoChanged and metadata refresh, not per tick.
     private void buttonContentSet(){
 
         if (_currentSession == null)
@@ -923,12 +929,20 @@ public sealed class MusicPlayerWindow : Window
 
         if (_repeat == null)
             return;
-        
+
         if (_playSong == null)
             return;
 
-
-        var playbackInfo = _currentSession.GetPlaybackInfo();
+        GlobalSystemMediaTransportControlsSessionPlaybackInfo playbackInfo;
+        try
+        {
+            playbackInfo = _currentSession.GetPlaybackInfo();
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[MusicPlayer] Playback info read failed: {ex.Message}");
+            return;
+        }
         _repeatMode = playbackInfo.AutoRepeatMode
             ?? MediaPlaybackAutoRepeatMode.None;
 

@@ -461,6 +461,7 @@ public sealed class BluetoothModule : IUbarModule
         {
             Content = flyoutContent,
             Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
+            ShouldConstrainToRootBounds = false, // the bar window is one row tall; draw the panel in its own window
         };
         _flyout.Closed += (_, _) => _flyoutOpen = false;
     }

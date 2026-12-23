@@ -1,0 +1,1696 @@
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\ActiveAppModule.cs ==========
+using System;
+using System.Text;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.UI;
+
+namespace Ubar3;
+
+/// <summary>
+/// Shows the currently active (foreground) app: icon + name, with the full
+/// window title in the tooltip. Hidden by default — enable it from the bar's
+/// right-click menu (Modules list) or the Settings window.
+///
+/// Updates instantly via the EVENT_SYSTEM_FOREGROUND WinEvent hook, with a
+/// slow poll as a safety net. Zero-cost while disabled (contract: OnDisabled
+/// unhooks and stops the timer).
+/// </summary>
+public sealed class ActiveAppModule : IUbarModule
+{
+    private Border? _host;
+    private Image? _icon;
+    private TextBlock? _name;
+    private DispatcherQueue? _ui;
+    private DispatcherQueueTimer? _timer;
+    private IntPtr _hook;
+    private readonly Win32Interop.WinEventDelegate _hookProc; // field keeps the delegate alive
+    private IntPtr _lastHwnd;
+
+    public string Id => "activeapp";
+    public string DisplayName => "Active App";
+    public string Glyph => "\uE7F4"; // TVMonitor (verified in Segoe Fluent Icons)
+    public ModuleAlignment DefaultAlignment => ModuleAlignment.Right;
+    public int DefaultOrder => 16;
+    public bool DefaultVisible => false; // hidden until the user turns it on
+
+    public ActiveAppModule() => _hookProc = OnForegroundChanged;
+
+    public FrameworkElement Initialize(ModuleContext ctx)
+    {
+        _ui = DispatcherQueue.GetForCurrentThread();
+
+        _host = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(255, 32, 32, 32)),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(10, 6, 10, 6),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+
+        _icon = new Image
+        {
+            Width = 16,
+            Height = 16,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        panel.Children.Add(_icon);
+
+        _name = new TextBlock
+        {
+            Text = "—",
+            FontSize = 12,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            MaxWidth = 140,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        panel.Children.Add(_name);
+
+        _host.Child = panel;
+
+        // Safety-net poll (the WinEvent hook is the primary, instant source).
+        _timer = _ui.CreateTimer();
+        _timer.Interval = TimeSpan.FromSeconds(5);
+        _timer.Tick += (_, _) => UpdateFromForeground();
+
+        UpdateFromForeground();
+        return _host;
+    }
+
+    public void OnEnabled()
+    {
+        InstallHook();
+        _timer?.Start();
+        UpdateFromForeground();
+    }
+
+    public void OnDisabled()
+    {
+        RemoveHook();
+        _timer?.Stop();
+    }
+
+    public void Dispose()
+    {
+        RemoveHook();
+        _timer?.Stop();
+        _timer = null;
+    }
+
+    // ------------------------------------------------------------------ foreground tracking
+
+    private void InstallHook()
+    {
+        if (_hook != IntPtr.Zero) return;
+        try
+        {
+            _hook = Win32Interop.SetWinEventHook(
+                Win32Interop.EVENT_SYSTEM_FOREGROUND, Win32Interop.EVENT_SYSTEM_FOREGROUND,
+                IntPtr.Zero, _hookProc, 0, 0, Win32Interop.WINEVENT_OUTOFCONTEXT);
+            if (_hook == IntPtr.Zero)
+                Logger.Log("[ActiveApp] SetWinEventHook failed; relying on the 5s poll.");
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[ActiveApp] SetWinEventHook error: {ex.Message}");
+        }
+    }
+
+    private void RemoveHook()
+    {
+        if (_hook == IntPtr.Zero) return;
+        _ = Win32Interop.UnhookWinEvent(_hook);
+        _hook = IntPtr.Zero;
+    }
+
+    private void OnForegroundChanged(IntPtr hook, uint eventType, IntPtr hwnd,
+        int idObject, int idChild, uint eventThread, uint eventTime)
+    {
+        // WINEVENT_OUTOFCONTEXT callbacks arrive on the hooking (UI) thread;
+        // marshal defensively anyway.
+        _ui?.TryEnqueue(() => UpdateFromForeground(hwnd));
+    }
+
+    private void UpdateFromForeground() => UpdateFromForeground(Win32Interop.GetForegroundWindow());
+
+    private void UpdateFromForeground(IntPtr hwnd)
+    {
+        if (_icon == null || _name == null || _host == null) return;
+        if (hwnd == IntPtr.Zero || hwnd == _lastHwnd) return;
+        _lastHwnd = hwnd;
+
+        // Ignore UBAR's own windows (bar, flyout overlay, music player, settings).
+        _ = Win32Interop.GetWindowThreadProcessId(hwnd, out uint pid);
+        if (pid == (uint)Environment.ProcessId)
+        {
+            _icon.Source = null;
+            _name.Text = "—";
+            ToolTipService.SetToolTip(_host, "Active App");
+            return;
+        }
+
+        var info = AppIconHelper.GetProcessInfo(pid);
+        _icon.Source = AppIconHelper.GetIconImageSource(info.Exe);
+        _name.Text = string.IsNullOrEmpty(info.Name) ? "Desktop" : info.Name;
+
+        // Tooltip shows the live window title.
+        var sb = new StringBuilder(512);
+        if (Win32Interop.GetWindowText(hwnd, sb, 512) > 0)
+            ToolTipService.SetToolTip(_host, sb.ToString());
+    }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\App.xaml ==========
+<?xml version="1.0" encoding="utf-8"?>
+<Application
+    x:Class="Ubar3.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Ubar3">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+                <!-- Other merged dictionaries here -->
+            </ResourceDictionary.MergedDictionaries>
+            <!-- Other app resources here -->
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\App.xaml.cs ==========
+using System;
+using Windows.ApplicationModel;
+using Windows.ApplicationModel.Activation;
+using Windows.Foundation;
+using Windows.Foundation.Collections;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Data;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Navigation;
+using Microsoft.UI.Xaml.Shapes;
+
+namespace Ubar3;
+
+public partial class App : Application
+{
+    private Window? _window;
+    public static MainWindow? MainWindowInstance { get; private set; }
+    public static HardwareMonitoringService Metrics { get; private set; } = null!;
+    public static ModuleManager Modules { get; private set; } = null!;
+
+    public App()
+    {
+        InitializeComponent();
+        Logger.Log("Application initialized.");
+        System.Diagnostics.Debug.WriteLine("DEBUG: App constructor called");
+        UnhandledException += (s, e) =>
+        {
+            Logger.Log($"Unhandled Exception: {e.Message}\n{e.Exception}");
+            System.Diagnostics.Debug.WriteLine($"DEBUG: Unhandled Exception: {e.Message}");
+            e.Handled = true;
+        };
+        AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+        {
+            Logger.Log($"AppDomain Unhandled Exception: {e.ExceptionObject}");
+            System.Diagnostics.Debug.WriteLine($"DEBUG: AppDomain Unhandled Exception: {e.ExceptionObject}");
+        };
+        System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (s, e) =>
+        {
+            Logger.Log($"Unobserved Task Exception: {e.Exception.Message}\n{e.Exception}");
+            System.Diagnostics.Debug.WriteLine($"DEBUG: Unobserved Task Exception: {e.Exception.Message}");
+        };
+    }
+
+    protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
+    {
+        Logger.Log("[App] OnLaunched ENTER");
+        
+        // 1. Create shared metrics service
+        Metrics = new HardwareMonitoringService();
+
+        // 2. Create module context
+        var ctx = new ModuleContext { Metrics = Metrics };
+
+        // 3. Create module manager
+        Modules = new ModuleManager(ctx);
+        ctx.Modules = Modules;
+
+        // 4. Load launcher apps (needed before registering LauncherModules)
+        var launcherApps = LauncherAppService.LoadApps() is { Count: > 0 } saved
+            ? LauncherAppService.MergeWithDefaults(saved)
+            : new System.Collections.Generic.List<LauncherApp>(LauncherAppDefaults.CreateDefaultApps());
+
+        // 5. Register all modules
+        Modules.RegisterModule(new LauncherModule());
+        Modules.RegisterModule(new AppSwitcherModule());
+        Modules.RegisterModule(new ActiveAppModule());
+        Modules.RegisterModule(new CalendarModule());
+        Modules.RegisterModule(new ClockModule());
+        Modules.RegisterModule(new CpuModule());
+        Modules.RegisterModule(new RamModule());
+        Modules.RegisterModule(new BatteryModule());
+        Modules.RegisterModule(new CpuTempModule());
+        Modules.RegisterModule(new GpuTempModule());
+        Modules.RegisterModule(new GpuModule());
+        Modules.RegisterModule(new VramModule());
+        Modules.RegisterModule(new WeatherModule());
+        Modules.RegisterModule(new MusicModule());
+        Modules.RegisterModule(new BluetoothModule());
+        Modules.RegisterModule(new WifiModule());
+        Modules.RegisterModule(new ExitModule());
+
+        // 6. Initialize (creates views, enables visible modules)
+        Modules.InitializeAll();
+
+        _window = new MainWindow();
+        MainWindowInstance = (MainWindow)_window;
+        _window.Activate();
+
+        // Overlay window that hosts flyouts beyond the bar's bounds.
+        // DISABLED: the secondary window was blocking input to the bar.
+        // Flyouts now show directly on the bar (clipped to bar bounds).
+        // FlyoutHost.Initialize();
+        _window.Activate();
+    }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\AppBarManager.cs ==========
+using System.Runtime.InteropServices;
+using Microsoft.UI.Xaml;
+using WinRT.Interop;
+
+namespace Ubar3;
+
+
+
+/// <summary>
+/// Manages the desktop appbar: registers with the shell via
+/// <c>SHAppBarMessage</c>, reserves the top 60 px of the monitor's work
+/// area, positions the WinUI window over that strip, handles monitor /
+/// resolution changes, and re-registers if Explorer restarts.
+/// </summary>
+internal sealed class AppBarManager : IDisposable
+{
+    private readonly Window _window;
+    private readonly IntPtr _taskbarCreatedMsg;
+    private IntPtr _hwnd;
+    private uint _callbackMsg;
+    private bool _registered;
+    private WindowSubclass? _subclass;
+    private bool _updatingPosition;
+
+    public AppBarManager(Window window)
+    {
+        _window = window;
+        _hwnd = WindowNative.GetWindowHandle(window);
+
+        _callbackMsg = (uint)Win32Interop.RegisterWindowMessage("Ubar3AppBarCallback");
+        _taskbarCreatedMsg = Win32Interop.RegisterWindowMessage("TaskbarCreated");
+    }
+
+    // ------------------------------------------------------------------
+    public void Register()
+    {
+        Logger.Log($"AppBarManager.Register() called. _registered={_registered}");
+        if (_registered) return;
+
+        StripWindowChrome();
+        InstallSubclass();
+
+        var abd = NewAppBarData();
+        uint res = Win32Interop.SHAppBarMessage(Win32Interop.ABM_NEW, ref abd);
+        Logger.Log($"SHAppBarMessage(ABM_NEW) result: {res}");
+        if (res == 0)
+        {
+            Logger.Log("ABM_NEW returned 0, attempting ABM_REMOVE and ABM_NEW again.");
+            var removeRes = Win32Interop.SHAppBarMessage(Win32Interop.ABM_REMOVE, ref abd);
+            Logger.Log($"SHAppBarMessage(ABM_REMOVE) result: {removeRes}");
+            res = Win32Interop.SHAppBarMessage(Win32Interop.ABM_NEW, ref abd);
+            Logger.Log($"SHAppBarMessage(ABM_NEW) retry result: {res}");
+        }
+
+        _registered = true;
+        UpdatePosition();
+    }
+
+    public void Unregister()
+    {
+        Logger.Log($"AppBarManager.Unregister() called. _registered={_registered}");
+        if (!_registered) return;
+
+        var abd = NewAppBarData();
+        uint res = Win32Interop.SHAppBarMessage(Win32Interop.ABM_REMOVE, ref abd);
+        Logger.Log($"SHAppBarMessage(ABM_REMOVE) result: {res}");
+        _registered = false;
+        _subclass?.Dispose();
+        _subclass = null;
+        Logger.Log("AppBarManager.Unregister() finished.");
+    }
+
+    private const int BarHeightDip = 60;
+
+    private int GetBarHeightPx()
+    {
+        uint dpi = Win32Interop.GetDpiForWindow(_hwnd);
+        if (dpi == 0) dpi = 96;
+        return (int)(BarHeightDip * dpi / 96);
+    }
+
+    public void UpdatePosition()
+    {
+        if (!_registered || _updatingPosition) return;
+
+        _updatingPosition = true;
+        try
+        {
+            Logger.Log($"UpdatePosition() called. _registered={_registered}");
+
+            bool isWin = Win32Interop.IsWindow(_hwnd);
+            bool isVisible = Win32Interop.IsWindowVisible(_hwnd);
+            Win32Interop.RECT currentWindowRect = new Win32Interop.RECT();
+            bool hasRect = Win32Interop.GetWindowRect(_hwnd, out currentWindowRect);
+            Logger.Log($"UpdatePosition: HWND={_hwnd:X}, IsWindow={isWin}, IsWindowVisible={isVisible}, GetWindowRect Success={hasRect}, Rect=[L={currentWindowRect.Left}, T={currentWindowRect.Top}, R={currentWindowRect.Right}, B={currentWindowRect.Bottom}, W={currentWindowRect.Width}, H={currentWindowRect.Height}]");
+
+            // Get the monitor the window is actually on
+            var monitor = Win32Interop.MonitorFromWindow(
+                _hwnd, Win32Interop.MONITOR_DEFAULTTONEAREST);
+            Logger.Log($"UpdatePosition: MonitorFromWindow returned hMonitor={monitor:X}");
+
+            var mi = new Win32Interop.MONITORINFO
+            {
+                cbSize = Marshal.SizeOf<Win32Interop.MONITORINFO>(),
+            };
+            bool getMonInfoRes = Win32Interop.GetMonitorInfo(monitor, ref mi);
+            Logger.Log($"GetMonitorInfo Success={getMonInfoRes}, MonitorRect=[L={mi.rcMonitor.Left}, T={mi.rcMonitor.Top}, R={mi.rcMonitor.Right}, B={mi.rcMonitor.Bottom}], WorkRect=[L={mi.rcWork.Left}, T={mi.rcWork.Top}, R={mi.rcWork.Right}, B={mi.rcWork.Bottom}]");
+
+            int heightPx = GetBarHeightPx();
+            Logger.Log($"GetBarHeightPx() calculated height: {heightPx} px");
+
+            var abd = NewAppBarData();
+            abd.uEdge = Win32Interop.ABE_TOP;
+            abd.rc = new Win32Interop.RECT
+            {
+                Left = mi.rcMonitor.Left,
+                Top = mi.rcMonitor.Top,
+                Right = mi.rcMonitor.Right,
+                Bottom = mi.rcMonitor.Top + heightPx,
+            };
+
+            Logger.Log($"Calling ABM_QUERYPOS with rect: [L={abd.rc.Left}, T={abd.rc.Top}, R={abd.rc.Right}, B={abd.rc.Bottom}]");
+            uint queryRes = Win32Interop.SHAppBarMessage(Win32Interop.ABM_QUERYPOS, ref abd);
+            Logger.Log($"SHAppBarMessage(ABM_QUERYPOS) result: {queryRes}, rect returned: [L={abd.rc.Left}, T={abd.rc.Top}, R={abd.rc.Right}, B={abd.rc.Bottom}]");
+
+            abd.rc.Bottom = abd.rc.Top + heightPx;
+
+            Logger.Log($"Calling ABM_SETPOS with rect: [L={abd.rc.Left}, T={abd.rc.Top}, R={abd.rc.Right}, B={abd.rc.Bottom}]");
+            uint setPosRes = Win32Interop.SHAppBarMessage(Win32Interop.ABM_SETPOS, ref abd);
+            Logger.Log($"SHAppBarMessage(ABM_SETPOS) result: {setPosRes}, rect returned: [L={abd.rc.Left}, T={abd.rc.Top}, R={abd.rc.Right}, B={abd.rc.Bottom}]");
+
+            ApplyRectToWindow(abd.rc);
+        }
+        finally
+        {
+            _updatingPosition = false;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    private Win32Interop.APPBARDATA NewAppBarData()
+    {
+        return new Win32Interop.APPBARDATA
+        {
+            cbSize = Marshal.SizeOf<Win32Interop.APPBARDATA>(),
+            hWnd = _hwnd,
+            uCallbackMessage = _callbackMsg,
+            uEdge = Win32Interop.ABE_TOP,
+        };
+    }
+
+    private void ApplyRectToWindow(Win32Interop.RECT rc)
+    {
+        Logger.Log($"ApplyRectToWindow: Setting position to [L={rc.Left}, T={rc.Top}, W={rc.Width}, H={rc.Height}]");
+        bool setWindowPosRes = Win32Interop.SetWindowPos(
+            _hwnd,
+            new IntPtr(Win32Interop.HWND_TOPMOST),
+            rc.Left, rc.Top, rc.Width, rc.Height,
+            Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_SHOWWINDOW);
+        int lastError = Marshal.GetLastWin32Error();
+        Logger.Log($"SetWindowPos returned: {setWindowPosRes}, last error (if failed): {lastError}");
+    }
+
+    private void StripWindowChrome()
+    {
+        int style = Win32Interop.GetWindowStyle(_hwnd);
+        style &= ~(Win32Interop.WS_CAPTION |
+                   Win32Interop.WS_THICKFRAME |
+                   Win32Interop.WS_SYSMENU |
+                   Win32Interop.WS_MINIMIZEBOX |
+                   Win32Interop.WS_MAXIMIZEBOX);
+        Win32Interop.SetWindowStyle(_hwnd, style);
+
+        int ex = Win32Interop.GetWindowExStyle(_hwnd);
+        ex |= Win32Interop.WS_EX_TOPMOST | Win32Interop.WS_EX_TOOLWINDOW | Win32Interop.WS_EX_NOACTIVATE;
+        ex &= ~Win32Interop.WS_EX_APPWINDOW;
+        Win32Interop.SetWindowExStyle(_hwnd, ex);
+
+        // Force frame recalculation so changes take effect
+        Win32Interop.SetWindowPos(
+            _hwnd,
+            IntPtr.Zero,
+            0, 0, 0, 0,
+            Win32Interop.SWP_NOMOVE | Win32Interop.SWP_NOSIZE |
+            Win32Interop.SWP_NOZORDER | Win32Interop.SWP_NOACTIVATE |
+            Win32Interop.SWP_FRAMECHANGED);
+    }
+
+    private void InstallSubclass()
+    {
+        if (_subclass != null) return;
+        _subclass = new WindowSubclass(_hwnd, WindowMessageHook);
+    }
+
+    private IntPtr WindowMessageHook(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == _callbackMsg)
+        {
+            int notification = wParam.ToInt32();
+            Logger.Log($"WindowMessageHook callback msg received: notification ABN_={notification} (0=STATECHANGE, 1=POSCHANGED, 2=FULLSCREENAPP, 3=WINDOWARRANGE)");
+            if (notification == 1 /* ABN_POSCHANGED */ || notification == 0 /* ABN_STATECHANGE */)
+            {
+                UpdatePosition();
+            }
+        }
+        else if (msg == Win32Interop.WM_SETTINGCHANGE)
+        {
+            Logger.Log("WindowMessageHook: WM_SETTINGCHANGE received.");
+            UpdatePosition();
+        }
+        else if (msg == Win32Interop.WM_DISPLAYCHANGE)
+        {
+            Logger.Log("WindowMessageHook: WM_DISPLAYCHANGE received.");
+            UpdatePosition();
+        }
+        else if (msg == Win32Interop.WM_DPICHANGED)
+        {
+            Logger.Log($"WindowMessageHook: WM_DPICHANGED received. wParam (new DPI)={wParam.ToInt32()}");
+            UpdatePosition();
+        }
+        else if (_taskbarCreatedMsg != IntPtr.Zero &&
+                 msg == (uint)_taskbarCreatedMsg.ToInt32())
+        {
+            Logger.Log("WindowMessageHook: TaskbarCreated message received (Explorer restarted)!");
+            _registered = false;
+            Register();
+        }
+
+        return IntPtr.Zero;
+    }
+
+    public void Dispose()
+    {
+        Unregister();
+    }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\AppIconHelper.cs ==========
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Drawing = System.Drawing;
+using Drawing2D = System.Drawing.Drawing2D;
+
+namespace Ubar3;
+
+/// <summary>
+/// Shared cache + extraction of application icons (exe icon → XAML
+/// ImageSource, including composite half-and-half icons for snap groups).
+/// Used by the App Selector and Active App modules.
+/// </summary>
+internal static class AppIconHelper
+{
+    private static readonly Dictionary<string, Drawing.Bitmap?> _bitmaps = new();
+    private static readonly Dictionary<string, ImageSource?> _images = new();
+    private static readonly Dictionary<uint, (string Exe, string Name, DateTime Time)> _pidInfo = new();
+    private static readonly TimeSpan PidInfoTtl = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Resolves a pid to (exe path, display name). Cached with a TTL so
+    /// recycled pids don't stick with a dead process's identity.
+    /// </summary>
+    public static (string Exe, string Name) GetProcessInfo(uint pid)
+    {
+        if (_pidInfo.TryGetValue(pid, out var cached) &&
+            DateTime.UtcNow - cached.Time < PidInfoTtl)
+        {
+            return (cached.Exe, cached.Name);
+        }
+
+        try
+        {
+            using var p = Process.GetProcessById((int)pid);
+            var exe = p.MainModule?.FileName ?? "";
+            var name = string.IsNullOrEmpty(exe)
+                ? p.ProcessName
+                : Path.GetFileNameWithoutExtension(exe);
+            _pidInfo[pid] = (exe, name, DateTime.UtcNow);
+            return (exe, name);
+        }
+        catch
+        {
+            _pidInfo[pid] = ("", "App", DateTime.UtcNow);
+            return ("", "App");
+        }
+    }
+
+    /// <summary>Exe icon as a XAML image, cached per path.</summary>
+    public static ImageSource? GetIconImageSource(string exePath)
+    {
+        if (string.IsNullOrEmpty(exePath)) return null;
+        if (_images.TryGetValue(exePath, out var cached)) return cached;
+        var src = TryCreateIconSource(exePath);
+        _images[exePath] = src;
+        return src;
+    }
+
+    /// <summary>
+    /// Builds the merged half-and-half icon: left app on the left half,
+    /// right app on the right half.
+    /// </summary>
+    public static ImageSource? GetMergedIconSource(string exeLeft, string exeRight)
+    {
+        try
+        {
+            Drawing.Bitmap? bL = GetOrLoadIconBitmap(exeLeft);
+            Drawing.Bitmap? bR = GetOrLoadIconBitmap(exeRight);
+            if (bL == null || bR == null) return null;
+
+            using var merged = new Drawing.Bitmap(32, 32, PixelFormat.Format32bppArgb);
+            using (var g = Drawing.Graphics.FromImage(merged))
+            {
+                g.InterpolationMode = Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(bL, new Drawing.Rectangle(0, 0, 16, 32));
+                g.DrawImage(bR, new Drawing.Rectangle(16, 0, 16, 32));
+            }
+            return BitmapToSource(merged);
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[AppIconHelper] Merged icon failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static ImageSource? TryCreateIconSource(string exePath)
+    {
+        var bmp = LoadIconBitmap(exePath);
+        if (bmp == null) return null;
+        using (bmp) return BitmapToSource(bmp);
+    }
+
+    /// <summary>Extracts the exe's icon as a GDI+ bitmap (cached, caller must not dispose).</summary>
+    private static Drawing.Bitmap? GetOrLoadIconBitmap(string exePath)
+    {
+        if (string.IsNullOrEmpty(exePath)) return null;
+        if (_bitmaps.TryGetValue(exePath, out var cached)) return cached;
+        var bmp = LoadIconBitmap(exePath);
+        _bitmaps[exePath] = bmp;
+        return bmp;
+    }
+
+    private static Drawing.Bitmap? LoadIconBitmap(string exePath)
+    {
+        try
+        {
+            var shfi = new Win32Interop.SHFILEINFO();
+            IntPtr res = Win32Interop.SHGetFileInfo(exePath, 0, out shfi,
+                (uint)Marshal.SizeOf<Win32Interop.SHFILEINFO>(),
+                Win32Interop.SHGFI_ICON | Win32Interop.SHGFI_LARGEICON);
+            if (res == IntPtr.Zero || shfi.hIcon == IntPtr.Zero) return null;
+            using var icon = Drawing.Icon.FromHandle(shfi.hIcon);
+            var bmp = new Drawing.Bitmap(icon.ToBitmap());
+            _ = Win32Interop.DestroyIcon(shfi.hIcon);
+            return bmp;
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[AppIconHelper] Icon for '{exePath}' failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static ImageSource BitmapToSource(Drawing.Bitmap bmp)
+    {
+        using var ms = new MemoryStream();
+        bmp.Save(ms, ImageFormat.Png);
+        ms.Position = 0;
+        var bi = new BitmapImage();
+        bi.SetSource(ms.AsRandomAccessStream());
+        return bi;
+    }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\AppSwitcherModule.cs ==========
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+
+namespace Ubar3;
+
+/// <summary>
+/// Live app selector: shows one button per running app (like a mini taskbar).
+/// Click a button to focus that app. Drag one app's button onto another to
+/// snap the two side-by-side (left / right halves of the screen) and merge
+/// the buttons into a single half-and-half icon. Click the merged button to
+/// re-apply the split; right-click it to ungroup.
+/// </summary>
+public sealed class AppSwitcherModule : IUbarModule
+{
+    private sealed class AppEntry
+    {
+        public required string Key;          // "pid:exePath"
+        public required uint Pid;
+        public required string ExePath;
+        public required string Name;
+        public required List<IntPtr> Windows; // top-level hwnds, topmost first
+        public IntPtr LatestWindow => Windows.Count > 0 ? Windows[0] : IntPtr.Zero;
+    }
+
+    private sealed class AppGroup
+    {
+        public required AppEntry Left;
+        public required AppEntry Right;
+    }
+
+    private readonly List<AppEntry> _singles = new();
+    private readonly List<AppGroup> _groups = new();
+    private StackPanel? _panel;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _timer;
+    private string _signature = "";
+    private const int MaxSingleButtons = 8;
+
+    public string Id => "appswitcher";
+    public string DisplayName => "App Selector";
+    public string Glyph => "\uE7C4"; // TaskView (verified in Segoe Fluent Icons)
+    public ModuleAlignment DefaultAlignment => ModuleAlignment.Left;
+    public int DefaultOrder => 1;
+
+    public FrameworkElement Initialize(ModuleContext ctx)
+    {
+        _panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        _timer = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().CreateTimer();
+        _timer.Interval = TimeSpan.FromSeconds(3);
+        _timer.Tick += (_, _) => Refresh();
+
+        Refresh();
+        _timer.Start();
+        return _panel;
+    }
+
+    public void OnEnabled() => _timer?.Start();
+    public void OnDisabled() => _timer?.Stop();
+    public void Dispose()
+    {
+        _timer?.Stop();
+        _timer = null;
+    }
+
+    // ------------------------------------------------------------------ refresh
+
+    private void Refresh()
+    {
+        if (_panel == null) return;
+        try
+        {
+            var fresh = EnumerateApps();
+
+            // Dissolve groups whose members went away; keep the rest up to date.
+            for (int i = _groups.Count - 1; i >= 0; i--)
+            {
+                var g = _groups[i];
+                var l = fresh.FirstOrDefault(a => a.Key == g.Left.Key);
+                var r = fresh.FirstOrDefault(a => a.Key == g.Right.Key);
+                if (l == null || r == null)
+                {
+                    _groups.RemoveAt(i);
+                    continue;
+                }
+                g.Left = l;
+                g.Right = r;
+            }
+
+            var groupedKeys = new HashSet<string>();
+            foreach (var g in _groups)
+            {
+                groupedKeys.Add(g.Left.Key);
+                groupedKeys.Add(g.Right.Key);
+            }
+
+            _singles.Clear();
+            _singles.AddRange(fresh.Where(a => !groupedKeys.Contains(a.Key)));
+
+            // Rebuild only when the set of visible buttons actually changes —
+            // keeps drags alive across refreshes.
+            var sig = string.Join("|",
+                _groups.Select(g => g.Left.Key + "+" + g.Right.Key)
+                       .Concat(_singles.Select(s => s.Key)));
+            if (sig != _signature)
+            {
+                _signature = sig;
+                RebuildPanel();
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[AppSwitcher] Refresh failed: {ex.Message}");
+        }
+    }
+
+    private void RebuildPanel()
+    {
+        if (_panel == null) return;
+        _panel.Children.Clear();
+        foreach (var g in _groups) _panel.Children.Add(BuildGroupButton(g));
+        foreach (var a in _singles.Take(MaxSingleButtons)) _panel.Children.Add(BuildAppButton(a));
+    }
+
+    // ------------------------------------------------------------------ window enumeration
+
+    private List<AppEntry> EnumerateApps()
+    {
+        var byKey = new Dictionary<string, AppEntry>();
+        var result = new List<AppEntry>();
+        uint myPid = (uint)Environment.ProcessId;
+
+        Win32Interop.EnumWindows((hwnd, lParam) =>
+        {
+            try
+            {
+                if (!Win32Interop.IsWindowVisible(hwnd)) return true;
+                if ((Win32Interop.GetWindowExStyle(hwnd) & Win32Interop.WS_EX_TOOLWINDOW) != 0) return true;
+                if (Win32Interop.GetWindow(hwnd, Win32Interop.GW_OWNER) != IntPtr.Zero) return true;
+
+                var sb = new StringBuilder(256);
+                if (Win32Interop.GetWindowText(hwnd, sb, 256) == 0) return true;
+
+                Win32Interop.GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid == 0 || pid == myPid) return true;
+
+                // Cloaked windows: UWP ghost frames, windows on other virtual desktops.
+                if (Win32Interop.DwmGetWindowAttribute(hwnd, Win32Interop.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0
+                    && cloaked != 0) return true;
+
+                if (!Win32Interop.GetWindowRect(hwnd, out var rect) || rect.Width <= 0 || rect.Height <= 0) return true;
+
+                var info = AppIconHelper.GetProcessInfo(pid);
+                string key = pid + ":" + info.Exe;
+                if (!byKey.TryGetValue(key, out var entry))
+                {
+                    entry = new AppEntry
+                    {
+                        Key = key,
+                        Pid = pid,
+                        ExePath = info.Exe,
+                        Name = info.Name,
+                        Windows = new List<IntPtr>(),
+                    };
+                    byKey[key] = entry;
+                    result.Add(entry);
+                }
+                entry.Windows.Add(hwnd);
+            }
+            catch { }
+            return true;
+        }, IntPtr.Zero);
+
+        return result;
+    }
+
+    // ------------------------------------------------------------------ UI
+
+    private Button BuildAppButton(AppEntry entry)
+    {
+        var btn = new Button
+        {
+            Padding = new Thickness(4),
+            MinWidth = 34,
+            MinHeight = 34,
+            CornerRadius = new CornerRadius(8),
+            Background = null,
+            BorderThickness = new Thickness(0),
+            Content = BuildIconContent(entry.ExePath),
+            CanDrag = true,
+            AllowDrop = true,
+        };
+        ToolTipService.SetToolTip(btn, entry.Name);
+        btn.Click += (_, _) => FocusEntry(entry);
+
+        btn.DragStarting += (s, e) =>
+        {
+            e.Data.SetText(entry.Key);
+            e.Data.RequestedOperation = DataPackageOperation.Move;
+        };
+        btn.DragOver += (s, e) => { e.AcceptedOperation = DataPackageOperation.Move; };
+        btn.Drop += async (s, e) =>
+        {
+            var deferral = e.GetDeferral();
+            try
+            {
+                var srcKey = await e.Data.GetView().GetTextAsync();
+                SnapAndMerge(srcKey, entry);
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        };
+        return btn;
+    }
+
+    private Button BuildGroupButton(AppGroup g)
+    {
+        var btn = new Button
+        {
+            Padding = new Thickness(4),
+            MinWidth = 34,
+            MinHeight = 34,
+            CornerRadius = new CornerRadius(8),
+            Background = null,
+            BorderThickness = new Thickness(0),
+            Content = BuildMergedIconContent(g),
+            CanDrag = false,
+            AllowDrop = false,
+        };
+        ToolTipService.SetToolTip(btn, $"{g.Left.Name} | {g.Right.Name} (split screen — right-click to ungroup)");
+        btn.Click += (_, _) =>
+        {
+            if (!ApplySplit(g.Left, g.Right))
+                Logger.Log("[AppSwitcher] Re-applying split failed (window closed?)");
+        };
+        btn.RightTapped += (_, _) =>
+        {
+            _groups.Remove(g);
+            _signature = ""; // force rebuild
+            Refresh();
+        };
+        return btn;
+    }
+
+    private FrameworkElement BuildIconContent(string exePath)
+    {
+        var src = AppIconHelper.GetIconImageSource(exePath);
+        if (src != null) return new Image { Source = src, Width = 22, Height = 22 };
+        return new FontIcon
+        {
+            Glyph = "\uE7C4",
+            FontFamily = new FontFamily("Segoe Fluent Icons"),
+            FontSize = 16,
+        };
+    }
+
+    private FrameworkElement BuildMergedIconContent(AppGroup g)
+    {
+        var src = AppIconHelper.GetMergedIconSource(g.Left.ExePath, g.Right.ExePath);
+        if (src != null) return new Image { Source = src, Width = 22, Height = 22 };
+        return new FontIcon
+        {
+            Glyph = "\uE8CB", // MultiSelect fallback
+            FontFamily = new FontFamily("Segoe Fluent Icons"),
+            FontSize = 16,
+        };
+    }
+
+    // ------------------------------------------------------------------ behavior
+
+    private static void FocusEntry(AppEntry entry)
+    {
+        var hwnd = entry.LatestWindow;
+        if (hwnd == IntPtr.Zero) return;
+        RestoreIfMinimized(hwnd);
+        _ = Win32Interop.SetForegroundWindow(hwnd);
+    }
+
+    private void SnapAndMerge(string srcKey, AppEntry target)
+    {
+        if (srcKey == target.Key) return;
+        var src = _singles.FirstOrDefault(a => a.Key == srcKey);
+        if (src == null)
+        {
+            Logger.Log($"[AppSwitcher] Drop source '{srcKey}' not found (closed or already grouped?).");
+            return;
+        }
+        if (!ApplySplit(src, target)) return;
+
+        _groups.Add(new AppGroup { Left = src, Right = target });
+        _singles.Remove(src);
+        _singles.Remove(target);
+        _signature = ""; // force rebuild
+        Refresh();
+        Logger.Log($"[AppSwitcher] Snapped + merged '{src.Name}' | '{target.Name}'");
+    }
+
+    /// <summary>Snaps the two apps' windows to the left / right halves of the right app's monitor.</summary>
+    private static bool ApplySplit(AppEntry left, AppEntry right)
+    {
+        var hwndL = left.LatestWindow;
+        var hwndR = right.LatestWindow;
+        if (hwndL == IntPtr.Zero || hwndR == IntPtr.Zero || hwndL == hwndR) return false;
+        return SnapPair(hwndL, hwndR);
+    }
+
+    private static bool SnapPair(IntPtr hwndL, IntPtr hwndR)
+    {
+        try
+        {
+            var monitor = Win32Interop.MonitorFromWindow(hwndR, Win32Interop.MONITOR_DEFAULTTONEAREST);
+            var mi = new Win32Interop.MONITORINFO { cbSize = Marshal.SizeOf<Win32Interop.MONITORINFO>() };
+            if (!Win32Interop.GetMonitorInfo(monitor, ref mi)) return false;
+            var work = mi.rcWork;
+            int halfW = work.Width / 2;
+
+            RestoreIfMinimized(hwndL);
+            RestoreIfMinimized(hwndR);
+
+            bool okL = Win32Interop.SetWindowPos(hwndL, IntPtr.Zero,
+                work.Left, work.Top, halfW, work.Height,
+                Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_NOZORDER | Win32Interop.SWP_FRAMECHANGED);
+            bool okR = Win32Interop.SetWindowPos(hwndR, IntPtr.Zero,
+                work.Left + halfW, work.Top, work.Width - halfW, work.Height,
+                Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_NOZORDER | Win32Interop.SWP_FRAMECHANGED);
+
+            _ = Win32Interop.SetForegroundWindow(hwndL);
+            return okL && okR;
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"[AppSwitcher] SnapPair failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static void RestoreIfMinimized(IntPtr hwnd)
+    {
+        if (Win32Interop.IsIconic(hwnd)) _ = Win32Interop.ShowWindow(hwnd, Win32Interop.SW_RESTORE);
+    }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\BluetoothModule.cs ==========
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Enumeration;
+using Windows.Devices.Radios;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+
+namespace Ubar3;
+
+/// <summary>UBAR's compact Bluetooth status chip. Full Bluetooth UI/actions live in UbarFlyout.</summary>
+public sealed class BluetoothModule : IUbarModule
+{
+    public string Id => "bluetooth";
+    public string DisplayName => "Bluetooth";
+    public string Glyph => "\uE702";
+    public ModuleAlignment DefaultAlignment => ModuleAlignment.Right;
+    public int DefaultOrder => 0;
+
+    private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
+    private readonly HashSet<string> _ids = new(StringComparer.OrdinalIgnoreCase);
+    private Button? _button;
+    private TextBlock? _status;
+    private FontIcon? _icon;
+    private Radio? _radio;
+    private DeviceWatcher? _watcher;
+    private DispatcherQueueTimer? _timer;
+    private bool _disposed, _flyoutOpen;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ClientToScreen(nint hwnd, ref Point point);
+
+    public FrameworkElement Initialize(ModuleContext context)
+    {
+        _icon = new FontIcon { Glyph = Glyph, FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe Fluent Icons"), FontSize = 16, VerticalAlignment = VerticalAlignment.Center };
+        _status = new TextBlock { Text = "Loading...", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6,0,0,0) };
+        _button = new Button
+        {
+            Padding = new Thickness(10,4,10,4),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SystemControlBackgroundChromeMediumBrush"],
+            BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(16),
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { _icon, _status } }
+        };
+        ToolTipService.SetToolTip(_button, "Click to open Bluetooth devices");
+        _button.Click += Button_Click;
+        _timer = _dispatcher.CreateTimer(); _timer.Interval = TimeSpan.FromSeconds(5);
+        _timer.Tick += async (_, _) => await RefreshStatusAsync(); _timer.Start();
+        _ = InitialiseAsync();
+        return new Border { Child = _button, CornerRadius = new CornerRadius(16), Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SystemControlBackgroundChromeMediumBrush"] };
+    }
+
+    private async void Button_Click(object sender, RoutedEventArgs e)
+    {
+        await SendFlyoutAsync(_flyoutOpen ? "Hide" : "Open");
+        _flyoutOpen = !_flyoutOpen;
+    }
+    private async Task SendFlyoutAsync(string action)
+    {
+        try
+        {
+            if (_button is null) return;
+            var p = _button.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0,0));
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindowInstance);
+            var screen = new Point((int)p.X,(int)p.Y);
+            if (!ClientToScreen(hwnd, ref screen)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            await using var pipe = new NamedPipeClientStream(".", "UBAR3.FlyoutHost", PipeDirection.Out, PipeOptions.Asynchronous);
+            await pipe.ConnectAsync(3000);
+            var command = new { Action = action, FlyoutId = "bluetooth", ScreenX = screen.X - 250, ScreenY = 65,
+                ScreenLeft = screen.X, ScreenTop = screen.Y, ScreenRight = screen.X + (int)_button.ActualWidth, ScreenBottom = screen.Y + (int)_button.ActualHeight };
+            await using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen:true);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(command)); await writer.FlushAsync();
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Bluetooth flyout IPC failed: {ex.Message}"); _flyoutOpen = false; }
+    }
+
+    private async Task InitialiseAsync()
+    {
+        try
+        {
+            _radio = (await Radio.GetRadiosAsync()).FirstOrDefault(r => r.Kind == RadioKind.Bluetooth);
+            if (_radio is null) { SetStatus("Off", false); return; }
+            _radio.StateChanged += (_, _) => _dispatcher.TryEnqueue(async () => await RefreshStatusAsync());
+            _watcher = DeviceInformation.CreateWatcher(BluetoothDevice.GetDeviceSelectorFromPairingState(true));
+            _watcher.Added += (_, info) => _dispatcher.TryEnqueue(() => _ids.Add(info.Id));
+            _watcher.Updated += (_, _) => _dispatcher.TryEnqueue(async () => await RefreshStatusAsync());
+            _watcher.Removed += (_, update) => _dispatcher.TryEnqueue(() => _ids.Remove(update.Id));
+            _watcher.EnumerationCompleted += (_, _) => _dispatcher.TryEnqueue(async () => await RefreshStatusAsync());
+            _watcher.Start(); await RefreshStatusAsync();
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Bluetooth indicator init failed: {ex.Message}"); SetStatus("Off", false); }
+    }
+
+    private async Task RefreshStatusAsync()
+    {
+        if (_disposed) return;
+        if (_radio is null || _radio.State != RadioState.On) { SetStatus("Off", false); return; }
+        int connected = 0;
+        foreach (var id in _ids.ToArray())
+        {
+            try { using var d = await BluetoothDevice.FromIdAsync(id); if (d?.ConnectionStatus == BluetoothConnectionStatus.Connected) connected++; }
+            catch { }
+        }
+        SetStatus(connected > 0 ? $"{connected} Connected" : "On", true);
+    }
+    private void SetStatus(string text, bool on) => _dispatcher.TryEnqueue(() =>
+    {
+        if (_disposed) return;
+        if (_status is not null) _status.Text = text;
+        if (_icon is not null)
+        {
+            _icon.Glyph = on ? "\uE702" : "\uE703";
+            try { _icon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[on ? "AccentFillColorDefaultBrush" : "TextFillColorSecondaryBrush"]; } catch { }
+        }
+    });
+    public void OnEnabled() => _timer?.Start();
+    public void OnDisabled() => _timer?.Stop();
+    public void Dispose()
+    {
+        if (_disposed) return; _disposed = true; _timer?.Stop();
+        if (_watcher is not null) { try { _watcher.Stop(); } catch { } _watcher = null; }
+        _radio = null;
+    }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\FlyoutGod.cs ==========
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+
+namespace Ubar3;
+
+/// <summary>
+/// Controls the persistent external WinUI flyout host.
+/// </summary>
+public static class FlyoutGod
+{
+    private const string PipeName = "UBAR3.FlyoutHost";
+    private const string HostExecutable = "UbarFlyout.exe";
+
+    private static readonly SemaphoreSlim RequestLock = new(1, 1);
+
+    private static Process? _hostProcess;
+
+    public static async Task ShowAsync(
+        string flyoutId,
+        int screenX,
+        int screenY,
+        CancellationToken cancellationToken = default)
+    {
+        await SendRequestAsync(
+            new FlyoutRequest("show", flyoutId, screenX, screenY),
+            startHost: true,
+            cancellationToken);
+    }
+
+    public static async Task HideAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await SendRequestAsync(
+            new FlyoutRequest("hide", string.Empty, 0, 0),
+            startHost: false,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Stops the flyout host when UBAR is closing.
+    /// </summary>
+    public static async Task ShutdownAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await SendRequestAsync(
+            new FlyoutRequest("shutdown", string.Empty, 0, 0),
+            startHost: false,
+            cancellationToken);
+
+        if (_hostProcess is not null)
+        {
+            try
+            {
+                await _hostProcess.WaitForExitAsync(cancellationToken);
+            }
+            catch (InvalidOperationException)
+            {
+                // The process has already exited.
+            }
+            finally
+            {
+                _hostProcess.Dispose();
+                _hostProcess = null;
+            }
+        }
+    }
+
+    private static async Task SendRequestAsync(
+        FlyoutRequest request,
+        bool startHost,
+        CancellationToken cancellationToken)
+    {
+        await RequestLock.WaitAsync(cancellationToken);
+
+        try
+        {
+            if (startHost)
+            {
+                EnsureHostStarted();
+            }
+            else if (_hostProcess is null || _hostProcess.HasExited)
+            {
+                return;
+            }
+
+            using var pipe = new NamedPipeClientStream(
+                ".",
+                PipeName,
+                PipeDirection.Out,
+                PipeOptions.Asynchronous);
+
+            await pipe.ConnectAsync(3000, cancellationToken);
+
+            await using var writer = new StreamWriter(
+                pipe,
+                new UTF8Encoding(false),
+                leaveOpen: true);
+
+            await writer.WriteLineAsync(
+                JsonSerializer.Serialize(request).AsMemory(),
+                cancellationToken);
+
+            await writer.FlushAsync(cancellationToken);
+        }
+        finally
+        {
+            RequestLock.Release();
+        }
+    }
+
+    private static void EnsureHostStarted()
+    {
+        if (_hostProcess is { HasExited: false })
+            return;
+
+        string executablePath = Path.Combine(
+            AppContext.BaseDirectory,
+            HostExecutable);
+
+        if (!File.Exists(executablePath))
+        {
+            throw new FileNotFoundException(
+                "The flyout host executable was not found. " +
+                "Build and deploy UbarFlyout.exe beside UBAR.",
+                executablePath);
+        }
+
+        _hostProcess = Process.Start(new ProcessStartInfo
+        {
+            FileName = executablePath,
+            WorkingDirectory = Path.GetDirectoryName(executablePath)!,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        });
+
+        if (_hostProcess is null)
+        {
+            throw new InvalidOperationException(
+                "Failed to start the UBAR flyout host.");
+        }
+    }
+
+    private sealed record FlyoutRequest(
+        string Action,
+        string FlyoutId,
+        int X,
+        int Y);
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\FlyoutProtocol.cs ==========
+namespace UbarFlyout.Protocol;
+
+public sealed class FlyoutMessage
+{
+    public string Type { get; set; } = "Command";
+    public string Action { get; set; } = "";
+    public string FlyoutId { get; set; } = "";
+
+    public string RequestId { get; set; } = "";
+    public string? Payload { get; set; }
+
+    public int ScreenX { get; set; }
+    public int ScreenY { get; set; }
+    public int ScreenLeft { get; set; }
+    public int ScreenTop { get; set; }
+    public int ScreenRight { get; set; }
+    public int ScreenBottom { get; set; }
+}
+
+public sealed class BluetoothDeviceDto
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Status { get; set; } = "";
+    public bool IsConnected { get; set; }
+    public bool IsPaired { get; set; }
+    public bool CanConnect { get; set; }
+}
+
+public sealed class BluetoothStateDto
+{
+    public bool RadioAvailable { get; set; }
+    public bool RadioOn { get; set; }
+    public string Status { get; set; } = "";
+    public List<BluetoothDeviceDto> Devices { get; set; } = new();
+}
+
+public sealed class BluetoothActionDto
+{
+    public string DeviceId { get; set; } = "";
+    public string? Name { get; set; }
+    public bool? Enabled { get; set; }
+}
+
+public sealed class BluetoothResultDto
+{
+    public bool Success { get; set; }
+    public string Message { get; set; } = "";
+    public BluetoothStateDto? State { get; set; }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\LauncherApp.cs ==========
+using System.Collections.Generic;
+
+namespace Ubar3;
+
+/// <summary>
+/// A user-configurable quick-launch entry shown in the App Launcher module.
+/// </summary>
+public sealed class LauncherApp
+{
+    /// <summary>Stable id used for persistence. Use a short unique string.</summary>
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>Display name shown in tooltips / config UI.</summary>
+    public string DisplayName { get; set; } = string.Empty;
+
+    /// <summary>Segoe Fluent Icons glyph (e.g. "\uE8B7"). Used when ImagePath is empty.</summary>
+    public string Glyph { get; set; } = "\uE8B7";
+
+    /// <summary>Optional path to an image file (.ico, .png, .jpg, .jpeg, .bmp, .gif, .tiff). Takes precedence over Glyph.</summary>
+    public string ImagePath { get; set; } = string.Empty;
+
+    /// <summary>Executable path or shell command to launch.</summary>
+    public string Command { get; set; } = string.Empty;
+
+    /// <summary>Optional arguments passed to the command.</summary>
+    public string Arguments { get; set; } = string.Empty;
+
+    /// <summary>Whether this entry is shown in the bar.</summary>
+    public bool IsVisible { get; set; } = true;
+}
+
+/// <summary>
+/// Default launcher entries + helpers.
+/// </summary>
+public static class LauncherAppDefaults
+{
+    public static IReadOnlyList<LauncherApp> CreateDefaultApps() => new List<LauncherApp>
+    {
+        new LauncherApp { Id = "explorer",  DisplayName = "File Explorer",   Glyph = "\uE8B7", Command = "explorer.exe" },
+        new LauncherApp { Id = "cmd",       DisplayName = "Command Prompt",  Glyph = "\uE756", Command = "cmd.exe", Arguments = "" },
+        new LauncherApp { Id = "taskmgr",   DisplayName = "Task Manager",    Glyph = "\uF120", Command = "taskmgr.exe" },
+    };
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\LauncherAppService.cs ==========
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UbarShared.Configuration;
+
+namespace Ubar3;
+
+/// <summary>
+/// Persists the user-configurable launcher app list to a JSON file in the
+/// app's LocalState folder so it survives restarts.
+/// </summary>
+internal static class LauncherAppService
+{
+    /// <summary>
+    /// Loads the saved launcher apps. Returns null if none exist or loading fails.
+    /// </summary>
+    public static List<LauncherApp>? LoadApps()
+    {
+        var saved = SettingsStore.LoadLauncherApps();
+        if (saved == null) return null;
+
+        return saved.Select(e => new LauncherApp
+        {
+            Id = e.Id,
+            DisplayName = e.DisplayName,
+            Glyph = e.Glyph,
+            ImagePath = e.ImagePath,
+            Command = e.Command,
+            Arguments = e.Arguments,
+            IsVisible = e.IsVisible,
+        }).ToList();
+    }
+
+    /// <summary>
+    /// Saves the given launcher app list to disk.
+    /// </summary>
+    public static void SaveApps(IEnumerable<LauncherApp> apps)
+    {
+        var entries = apps.Select(a => new LauncherAppEntry
+        {
+            Id = a.Id,
+            DisplayName = a.DisplayName,
+            Glyph = a.Glyph,
+            ImagePath = a.ImagePath,
+            Command = a.Command,
+            Arguments = a.Arguments,
+            IsVisible = a.IsVisible,
+        });
+        SettingsStore.SaveLauncherApps(entries);
+    }
+
+    /// <summary>
+    /// Merges a saved list onto the defaults so newly-added default entries
+    /// still appear while preserving user edits/removals.
+    /// </summary>
+    public static List<LauncherApp> MergeWithDefaults(List<LauncherApp> saved)
+    {
+        var defaults = LauncherAppDefaults.CreateDefaultApps();
+        var result = new List<LauncherApp>();
+
+        // Preserve saved entries (user may have edited them)
+        foreach (var s in saved)
+        {
+            result.Add(s);
+        }
+
+        // Add any default entries whose Id is not already present
+        foreach (var def in defaults)
+        {
+            if (!result.Any(r => r.Id == def.Id))
+            {
+                result.Add(def);
+            }
+        }
+
+        return result;
+    }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\UbarFlyout\App.xaml ==========
+<?xml version="1.0" encoding="utf-8"?>
+<Application
+    x:Class="UbarFlyout.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:UbarFlyout">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+                <!-- Other merged dictionaries here -->
+            </ResourceDictionary.MergedDictionaries>
+            <!-- Other app resources here -->
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\UbarFlyout\App.xaml.cs ==========
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+
+namespace UbarFlyout;
+
+public partial class App : Application
+{
+    private MainWindow? _window;
+    private FlyoutPipeServer? _pipeServer;
+    private DispatcherQueue? _uiQueue;
+
+    public App()
+    {
+        InitializeComponent();
+    }
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        // Keep the host process and window alive, but keep the window hidden while idle.
+        _window = new MainWindow();
+        _uiQueue = DispatcherQueue.GetForCurrentThread();
+
+        _pipeServer = new FlyoutPipeServer();
+        _pipeServer.CommandReceived += HandlePipeCommand;
+        _pipeServer.Start();
+    }
+
+    private void HandlePipeCommand(FlyoutCommand command)
+    {
+        bool queued = _uiQueue?.TryEnqueue(() => HandleCommandOnUiThread(command)) ?? false;
+        if (!queued)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"Could not dispatch flyout command: {command.Action} / {command.FlyoutId}");
+        }
+    }
+
+
+    private void HandleCommandOnUiThread(FlyoutCommand command)
+    {
+        if (_window is null)
+            return;
+
+        switch (command.Action.Trim().ToLowerInvariant())
+        {
+            case "hide":
+            case "close":
+                _window.HideFlyout();
+                break;
+
+            case "show":
+            case "open":
+                _window.ShowFlyout(
+                    command.ScreenX,
+                    command.ScreenY,
+                    flyoutId: command.FlyoutId
+                );
+                break;
+
+            default:
+                System.Diagnostics.Debug.WriteLine(
+                    $"Ignored unsupported flyout action: {command.Action} ({command.FlyoutId})");
+                break;
+        }
+    }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\UbarFlyout\FlyoutProtocol.cs ==========
+
+namespace UbarFlyout.Protocol;
+
+public sealed class FlyoutMessage
+{
+    public string Type { get; set; } = "Command";
+    public string Action { get; set; } = "";
+    public string FlyoutId { get; set; } = "";
+
+    public string RequestId { get; set; } = "";
+    public string? Payload { get; set; }
+
+    public int ScreenX { get; set; }
+    public int ScreenY { get; set; }
+    public int ScreenLeft { get; set; }
+    public int ScreenTop { get; set; }
+    public int ScreenRight { get; set; }
+    public int ScreenBottom { get; set; }
+}
+
+public sealed class BluetoothDeviceDto
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Status { get; set; } = "";
+    public bool IsConnected { get; set; }
+    public bool IsPaired { get; set; }
+    public bool CanConnect { get; set; }
+}
+
+public sealed class BluetoothStateDto
+{
+    public bool RadioAvailable { get; set; }
+    public bool RadioOn { get; set; }
+    public string Status { get; set; } = "";
+    public List<BluetoothDeviceDto> Devices { get; set; } = new();
+}
+
+public sealed class BluetoothActionDto
+{
+    public string DeviceId { get; set; } = "";
+    public string? Name { get; set; }
+    public bool? Enabled { get; set; }
+}
+
+public sealed class BluetoothResultDto
+{
+    public bool Success { get; set; }
+    public string Message { get; set; } = "";
+    public BluetoothStateDto? State { get; set; }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\UbarFlyout\UbarFlyout.csproj ==========
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>UbarFlyout</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x86;x64;ARM64</Platforms>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant())</RuntimeIdentifier>
+    <PublishProfile Condition="Exists('Properties\PublishProfiles\win-$(Platform).pubxml')">win-$(Platform).pubxml</PublishProfile>
+    <UseWinUI>true</UseWinUI>
+    <Protocol>Pissfish</Protocol>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsAppSdkDeploymentManagerInitialize>false</WindowsAppSdkDeploymentManagerInitialize>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\SplashScreen.scale-200.png" />
+    <Content Include="Assets\LockScreenLogo.scale-200.png" />
+    <Content Include="Assets\Square150x150Logo.scale-200.png" />
+    <Content Include="Assets\Square44x44Logo.scale-200.png" />
+    <Content Include="Assets\Square44x44Logo.targetsize-24_altform-unplated.png" />
+    <Content Include="Assets\Square44x44Logo.targetsize-48_altform-lightunplated.png" />
+    <Content Include="Assets\StoreLogo.png" />
+    <Content Include="Assets\AppIcon.ico" />
+    <Content Include="Assets\Wide310x150Logo.scale-200.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Manifest Include="$(ApplicationManifest)" />
+  </ItemGroup>
+
+  <!--
+    Defining the "Msix" ProjectCapability here allows the Single-project MSIX Packaging
+    Tools extension to be activated for this project even if the Windows App SDK Nuget
+    package has not yet been restored.
+  -->
+  <ItemGroup Condition="'$(DisableMsixProjectCapabilityAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
+    <ProjectCapability Include="Msix" />
+  </ItemGroup>
+
+  <!--
+    Microsoft.Windows.SDK.BuildTools.WinApp adds first-class support for
+    `dotnet run` on packaged WinUI apps: it hooks the .NET CLI Run target to
+    register a debug identity via the winapp CLI and launch the app with
+    package identity (AUMID).
+    Set <EnableWinAppRunSupport>false</EnableWinAppRunSupport> in a
+    <PropertyGroup> above to opt out.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2705" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.4" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinApp" Version="0.7.1" />
+    <PackageReference Include="WinUIEx" Version="2.9.3" />
+  </ItemGroup>
+
+  <!--
+    Defining the "HasPackageAndPublishMenuAddedByProject" property here allows the Solution
+    Explorer "Package and Publish" context menu entry to be enabled for this project even if
+    the Windows App SDK Nuget package has not yet been restored.
+  -->
+  <PropertyGroup Condition="'$(DisableHasPackageAndPublishMenuAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
+    <HasPackageAndPublishMenu>true</HasPackageAndPublishMenu>
+  </PropertyGroup>
+
+  <!-- Publish Properties -->
+  <PropertyGroup>
+    <PublishReadyToRun Condition="'$(Configuration)' == 'Debug'">False</PublishReadyToRun>
+    <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">True</PublishReadyToRun>
+    <PublishTrimmed Condition="'$(Configuration)' == 'Debug'">False</PublishTrimmed>
+    <PublishTrimmed Condition="'$(Configuration)' != 'Debug'">True</PublishTrimmed>
+  </PropertyGroup>
+</Project>

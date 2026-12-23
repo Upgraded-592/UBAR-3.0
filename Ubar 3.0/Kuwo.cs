@@ -15,6 +15,9 @@ namespace Ubar3;
 
 internal static class Kuwo
 {
+    // GB18030 decoding needs the code-pages provider; register once.
+    static Kuwo() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+
     private static readonly HttpClient Http = new()
     {
         Timeout = TimeSpan.FromSeconds(12)
@@ -61,17 +64,12 @@ internal static class Kuwo
             return null;
         }
 
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-
         try
         {
             List<Song> songs = await SearchAsync(
                 title,
                 artist,
                 cancellationToken);
-
-            Console.WriteLine($"[Kuwo DEBUG] Search for: {artist} - {title}");
-            Console.WriteLine($"[Kuwo DEBUG] Search returned {songs.Count} matching songs.");
 
             LyricsCandidate? lineFallback = null;
 
@@ -92,53 +90,35 @@ internal static class Kuwo
                         ParseWordTimedLyrics(text);
 
                     if (wordCandidate is not null){
-                        Console.WriteLine(
-                            $"[Kuwo DEBUG] WORD-SYNC SUCCESS: {song.Title}");
                         return wordCandidate;}  
 
-                    Console.WriteLine("Kuwo Debug found nothing except a paperclip and some rusty nails :|");
                     // Retain line-synced lyrics as a fallback.
                     LyricsCandidate? lineCandidate =
                         ParseLineTimedLyrics(text);
 
-                    if (lineCandidate is not null)
-                    {
-                        Console.WriteLine(
-                            $"[Kuwo DEBUG] LINE-SYNC SUCCESS: {song.Title}");
-                    }
-                    else
-                    {
-                        Console.WriteLine(
-                            $"[Kuwo DEBUG] No usable lyrics for: {song.Title}");
-                    }
-
                     lineFallback ??= lineCandidate;
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine(
-                        $"[Kuwo DEBUG] Failed on '{song.Title}' by '{song.Artist}' " +
-                        $"(RID: {song.Rid}): {ex.GetType().Name}: {ex.Message}");
                     // One bad track must not prevent trying another copy.
+                    Logger.Log($"[Lyrics:Kuwo] {song.Rid}: {ex.GetType().Name}: {ex.Message}");
                 }
             }
 
             return lineFallback;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception ex)
         {
             // A provider failure must not break the overall lyrics lookup.
-            Console.WriteLine(
-                $"[Kuwo DEBUG] PROVIDER FAILURE: " +
-                $"{ex.GetType().Name}: {ex.Message}");
+            Logger.Log($"[Lyrics:Kuwo] {ex.GetType().Name}: {ex.Message}");
             return null;
         }
     }
@@ -257,10 +237,8 @@ internal static class Kuwo
 
         string encoded = Convert.ToBase64String(bytes);
 
-        // Escape the Base64 query value so '+' isn't interpreted as a
-        // space by query-string parsers.
-        return "https://newlyric.kuwo.cn/newlyric.lrc?" +
-               Uri.EscapeDataString(encoded);
+        // Raw Base64: the server answers "TP=ERROR REQUEST" when it is percent-escaped.
+        return "https://newlyric.kuwo.cn/newlyric.lrc?" + encoded;
     }
 
     private static async Task<byte[]> GetBytesAsync(
@@ -284,7 +262,7 @@ internal static class Kuwo
             cancellationToken);
     }
 
-    private static string DecodeResponse(byte[] response)
+    internal static string DecodeResponse(byte[] response)
     {
         // Kuwo returns a small header followed by compressed content.
         byte[] separator = { 13, 10, 13, 10 };
@@ -345,28 +323,19 @@ internal static class Kuwo
     private static LyricsCandidate? ParseWordTimedLyrics(string text)
     {
         Match marker = Regex.Match(
-            text, @"\[kuwo:(\d+)\]");
+            text, @"\[kuwo:([0-7]+)\]");
 
-        if (!marker.Success ||
-            !int.TryParse(
-                marker.Groups[1].Value,
-                NumberStyles.None,
-                CultureInfo.InvariantCulture,
-                out int octalValue))
-        {
+        if (!marker.Success)
             return null;
-        }
 
         // Kotlin's toIntOrNull(8) parses the marker as octal.
-        string markerDigits = marker.Groups[1].Value;
-
+        int octalValue;
         try
         {
-            octalValue = Convert.ToInt32(markerDigits, 8);
+            octalValue = Convert.ToInt32(marker.Groups[1].Value, 8);
         }
-        catch
+        catch (Exception ex) when (ex is FormatException or OverflowException)
         {
-            Console.WriteLine("And now some Kotlin thingy, idk");
             return null;
         }
 
@@ -475,7 +444,7 @@ internal static class Kuwo
         {
             Provider = "Kuwo",
             Attribution = "Kuwo Music",
-            ProviderPriority = 255,
+            ProviderPriority = 95, // same tier as KuGou word-synced; Unison/Spicy rank above
             SyncType = "Word",
             IsWordSynced = true,
             Words = words
@@ -544,7 +513,7 @@ internal static class Kuwo
         {
             Provider = "Kuwo",
             Attribution = "Kuwo Music",
-            ProviderPriority = 225,
+            ProviderPriority = 85,
             SyncType = "Line",
             IsWordSynced = false,
             Words = words
@@ -619,25 +588,19 @@ internal static class Kuwo
             ? value.GetString() ?? ""
             : value.ToString();
 
-        return result
-            .Replace("&nbsp;", " ", StringComparison.OrdinalIgnoreCase)
-            .Replace("&amp;", "&", StringComparison.OrdinalIgnoreCase)
+        // Kuwo search results carry HTML entities (&apos;, &quot;, &nbsp;, &amp;).
+        return System.Net.WebUtility.HtmlDecode(result)
+            .Replace(' ', ' ')
             .Trim();
     }
 
-    private static bool TitlesMatch(string candidate, string requested)
-    {
-        return Normalize(candidate) == Normalize(requested);
-    }
+    // Shared rule: exact after normalizing, or after dropping "(feat. X)" / " - Remastered" tails.
+    private static bool TitlesMatch(string candidate, string requested) =>
+        LyricsProviderManager.SameTrackText(candidate, requested);
 
-    private static bool ArtistsMatch(string candidate, string requested)
-    {
-        string a = Normalize(candidate);
-        string b = Normalize(requested);
-
-        return a.Contains(b, StringComparison.OrdinalIgnoreCase) ||
-               b.Contains(a, StringComparison.OrdinalIgnoreCase);
-    }
+    // Shared rule: empty names never match, and substring matches need 4+ characters ("Eve" vs "Steve Lacy").
+    private static bool ArtistsMatch(string candidate, string requested) =>
+        LyricsProviderManager.SameTrackText(candidate, requested);
 
     private static string Normalize(string value)
     {
@@ -663,8 +626,12 @@ internal static class Kuwo
         {
             if (escaped)
             {
+                // \' is not a JSON escape: drop the backslash already written, keep the apostrophe.
                 if (inSingleQuotedString && c == '\'')
+                {
+                    output.Length--;
                     output.Append('\'');
+                }
                 else
                     output.Append(c);
 

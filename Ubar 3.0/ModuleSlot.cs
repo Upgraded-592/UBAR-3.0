@@ -99,17 +99,16 @@ public sealed class ModuleSlot
         {
             Width = 24,
             Height = 24,
-            CornerRadius = new Microsoft.UI.Xaml.CornerRadius(4),
-            Background = new SolidColorBrush(Color.FromArgb(60, 255, 60, 60)),
+            Background = new SolidColorBrush(UiTokens.FaultColor),
             VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-            Child = new TextBlock
+            Child = UiTokens.Text(new TextBlock
             {
                 Text = "⚠",
-                FontSize = 11,
                 HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Center,
                 VerticalAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
-            }
+            }, -1)
         };
+        UiTokens.Round(b, 4);
         ToolTipService.SetToolTip(b, tooltip);
         return b;
     }

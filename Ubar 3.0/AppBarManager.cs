@@ -21,6 +21,8 @@ internal sealed class AppBarManager : IDisposable
     private bool _registered;
     private WindowSubclass? _subclass;
     private bool _updatingPosition;
+    private bool _fullscreenApp;
+    private bool _hidden;
 
     public AppBarManager(Window window)
     {
@@ -70,13 +72,11 @@ internal sealed class AppBarManager : IDisposable
         Logger.Log("AppBarManager.Unregister() finished.");
     }
 
-    private const int BarHeightDip = 60;
-
     private int GetBarHeightPx()
     {
         uint dpi = Win32Interop.GetDpiForWindow(_hwnd);
         if (dpi == 0) dpi = 96;
-        return (int)(BarHeightDip * dpi / 96);
+        return (int)(UiTokens.BarHeight * dpi / 96);
     }
 
     public void UpdatePosition()
@@ -130,11 +130,22 @@ internal sealed class AppBarManager : IDisposable
             Logger.Log($"SHAppBarMessage(ABM_SETPOS) result: {setPosRes}, rect returned: [L={abd.rc.Left}, T={abd.rc.Top}, R={abd.rc.Right}, B={abd.rc.Bottom}]");
 
             ApplyRectToWindow(abd.rc);
+            ApplyFullscreenState(); // also runs on settings changes, so the toggle applies live
         }
         finally
         {
             _updatingPosition = false;
         }
+    }
+
+    // Hidden while the shell reports a fullscreen app on this monitor and the setting is on.
+    private void ApplyFullscreenState()
+    {
+        bool hide = _fullscreenApp && UiTokens.General.AutoHideOnFullscreen;
+        if (hide == _hidden) return;
+        _hidden = hide;
+        Logger.Log($"AppBarManager: fullscreen app={_fullscreenApp}, bar hidden={hide}");
+        Win32Interop.ShowWindow(_hwnd, hide ? Win32Interop.SW_HIDE : Win32Interop.SW_SHOWNOACTIVATE);
     }
 
     // ------------------------------------------------------------------
@@ -156,7 +167,7 @@ internal sealed class AppBarManager : IDisposable
             _hwnd,
             new IntPtr(Win32Interop.HWND_TOPMOST),
             rc.Left, rc.Top, rc.Width, rc.Height,
-            Win32Interop.SWP_NOACTIVATE | Win32Interop.SWP_SHOWWINDOW);
+            Win32Interop.SWP_NOACTIVATE | (_hidden ? 0u : Win32Interop.SWP_SHOWWINDOW));
         int lastError = Marshal.GetLastWin32Error();
         Logger.Log($"SetWindowPos returned: {setWindowPosRes}, last error (if failed): {lastError}");
     }
@@ -201,6 +212,11 @@ internal sealed class AppBarManager : IDisposable
             if (notification == 1 /* ABN_POSCHANGED */ || notification == 0 /* ABN_STATECHANGE */)
             {
                 UpdatePosition();
+            }
+            else if (notification == 2 /* ABN_FULLSCREENAPP: lParam != 0 opened, 0 closed */)
+            {
+                _fullscreenApp = lParam != IntPtr.Zero;
+                ApplyFullscreenState();
             }
         }
         else if (msg == Win32Interop.WM_SETTINGCHANGE)

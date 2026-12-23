@@ -20,11 +20,17 @@ public sealed class RamModule : IUbarModule
         _ctx = ctx;
         var host = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         ToolTipService.SetToolTip(host, "Memory Usage");
-        host.Children.Add(new FontIcon { Glyph = "\uEEA0", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe Fluent Icons"), FontSize = 13, Opacity = 0.8 });
-        _text = new TextBlock { Text = "RAM: --%", FontSize = 12, Width = 55, VerticalAlignment = VerticalAlignment.Center };
+        host.Children.Add(UiTokens.Icon(new FontIcon { Glyph = "\uEEA0", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe Fluent Icons") }, 1, dim: true));
+        _text = UiTokens.Text(new TextBlock { Text = "RAM: --%", VerticalAlignment = VerticalAlignment.Center }, width: 55);
         host.Children.Add(_text);
-        _bar = new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, CornerRadius = new CornerRadius(2), VerticalAlignment = VerticalAlignment.Center };
+        _bar = UiTokens.Round(new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, VerticalAlignment = VerticalAlignment.Center }, 2);
         host.Children.Add(_bar);
+        ModuleUi.AttachDetails(host, ctx.Metrics as HardwareMonitoringService, "Memory", m =>
+        {
+            double total = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 1073741824.0; // physical RAM, GB
+            double used = total * m.RamUsage / 100;
+            return $"In use: {used:F1} GB of {total:F1} GB ({m.RamUsage:F0}%)\nAvailable: {total - used:F1} GB";
+        });
         return host;
     }
 
@@ -34,7 +40,19 @@ public sealed class RamModule : IUbarModule
 
     private void OnTick(SystemMetrics m)
     {
-        if (_text != null) _text.Text = $"RAM: {m.RamUsage:F0}%";
-        if (_bar  != null) _bar.Value  = m.RamUsage;
+        if (_text == null || _bar == null) return;
+        _text.Text = $"RAM: {m.RamUsage:F0}%";
+        _bar.Value = m.RamUsage;
+        var a = UiTokens.General.Alerts;
+        if (ModuleUi.AlertBrush(m.RamUsage, a.RamUsageWarn, a.RamUsageCritical) is { } brush)
+        {
+            _text.Foreground = brush;
+            _bar.Foreground = brush;
+        }
+        else
+        {
+            _text.ClearValue(TextBlock.ForegroundProperty);
+            _bar.ClearValue(ProgressBar.ForegroundProperty);
+        }
     }
 }

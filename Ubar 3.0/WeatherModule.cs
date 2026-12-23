@@ -34,53 +34,81 @@ public sealed class WeatherModule : IUbarModule
         _uiDispatcher = DispatcherQueue.GetForCurrentThread();
         _settings = SettingsStore.LoadGeneralSettings();
 
-        var backgroundBrush = new SolidColorBrush(Color.FromArgb(255, 32, 32, 32));
-        var textBrush = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
+        var backgroundBrush = UiTokens.CardBackground;
+        var textBrush = UiTokens.CardForeground;
 
-        _host = new Border
+        _host = UiTokens.Round(new Border
         {
             Background = backgroundBrush,
-            CornerRadius = new CornerRadius(12),
             Padding = new Thickness(10, 6, 10, 6),
             VerticalAlignment = VerticalAlignment.Center,
-        };
+        }, 12);
 
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
 
-        _icon = new FontIcon
+        _icon = UiTokens.Icon(new FontIcon
         {
             Glyph = "\u2600", // ☀ default sunny
             FontFamily = new FontFamily("Segoe UI Symbol"), // monochrome, consistent with the temp modules
-            FontSize = 15,
             Foreground = textBrush,
             VerticalAlignment = VerticalAlignment.Center,
-        };
+        }, 3);
         panel.Children.Add(_icon);
 
-        _tempText = new TextBlock
+        _tempText = UiTokens.Text(new TextBlock
         {
             Text = "--°",
-            FontSize = 12,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = textBrush,
             VerticalAlignment = VerticalAlignment.Center,
-        };
+        });
         panel.Children.Add(_tempText);
 
         _host.Child = panel;
 
-        _ = FetchWeatherAsync();
-
         var intervalMinutes = _settings?.WeatherRefreshInterval > 0 ? _settings.WeatherRefreshInterval : 15;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(intervalMinutes) };
         _timer.Tick += async (_, _) => await FetchWeatherAsync();
-        _timer.Start();
+        UiTokens.Changed += OnSettingsChanged; // timer and first fetch start in OnEnabled
 
         return _host;
     }
 
+    // Settings window edits arrive through the live reload; refetch only when a weather field changed.
+    private void OnSettingsChanged()
+    {
+        var s = UiTokens.General;
+        if (_settings != null && WeatherKey(s) == WeatherKey(_settings)) return;
+        _settings = s;
+        if (_timer != null)
+            _timer.Interval = TimeSpan.FromMinutes(s.WeatherRefreshInterval > 0 ? s.WeatherRefreshInterval : 15);
+        if (_enabled) _ = FetchWeatherAsync(); // a disabled module only remembers the new settings
+    }
+
+    private bool _enabled, _fetching, _refetch;
+
+    private static string WeatherKey(GeneralSettings s) => FormattableString.Invariant(
+        $"{s.WeatherLocationMode}|{s.WeatherCityName}|{s.WeatherLatitude}|{s.WeatherLongitude}|{s.WeatherUnits}|{s.WeatherRefreshInterval}|{s.WeatherShowForecast}|{s.WeatherApiKey}");
+
     private async Task FetchWeatherAsync()
     {
+        if (!_enabled) return;
+        if (_fetching) { _refetch = true; return; } // one request at a time; rerun once with the latest settings
+        _fetching = true;
+        try
+        {
+            await FetchWeatherCoreAsync();
+        }
+        finally
+        {
+            _fetching = false;
+        }
+        if (_refetch && _enabled) { _refetch = false; await FetchWeatherAsync(); }
+    }
+
+    private async Task FetchWeatherCoreAsync()
+    {
+        Logger.Log("[WeatherModule] Fetching weather");
         try
         {
             if (_settings == null) _settings = SettingsStore.LoadGeneralSettings();
@@ -126,7 +154,7 @@ public sealed class WeatherModule : IUbarModule
             }
 
             string units = _settings.WeatherUnits == "imperial" ? "imperial" : "metric";
-            string url = $"https://api.tomorrow.io/v4/weather/realtime?location={query}&apikey={apiKey}&units={units}";
+            string url = $"https://api.tomorrow.io/v4/weather/realtime?location={query}&apikey={Uri.EscapeDataString(apiKey)}&units={units}";
 
             var response = await _http.GetStringAsync(url);
             using var doc = JsonDocument.Parse(response);
@@ -140,6 +168,8 @@ public sealed class WeatherModule : IUbarModule
             string iconGlyph = MapConditionToGlyph(weatherCode, conditionText);
             string unitSymbol = units == "imperial" ? "°F" : "°C";
             string tooltip = string.IsNullOrWhiteSpace(city) ? conditionText : $"{conditionText} — {city}";
+            if (_settings.WeatherShowForecast)
+                tooltip += await ForecastTextAsync(query, apiKey, units, unitSymbol);
 
             UpdateUI($"{temp:F0}{unitSymbol}", iconGlyph, tooltip);
         }
@@ -157,6 +187,32 @@ public sealed class WeatherModule : IUbarModule
         {
             Logger.Log($"[WeatherModule] Unexpected error: {ex.Message}");
             UpdateUI("--°", "\u2600", "Error");
+        }
+    }
+
+    // Next three days for the tooltip. A second API call, so a failure here keeps the current weather.
+    private async Task<string> ForecastTextAsync(string query, string apiKey, string units, string unitSymbol)
+    {
+        try
+        {
+            var json = await _http.GetStringAsync(
+                $"https://api.tomorrow.io/v4/weather/forecast?location={query}&timesteps=1d&apikey={Uri.EscapeDataString(apiKey)}&units={units}");
+            using var doc = JsonDocument.Parse(json);
+            var lines = new List<string>();
+            foreach (var day in doc.RootElement.GetProperty("timelines").GetProperty("daily").EnumerateArray().Take(3))
+            {
+                var v = day.GetProperty("values");
+                var date = day.GetProperty("time").GetDateTimeOffset().LocalDateTime.Date;
+                string name = date == DateTime.Today ? "Today" : date.ToString("ddd");
+                string cond = v.TryGetProperty("weatherCodeMax", out var c) ? GetConditionText(c.GetInt32()) : "";
+                lines.Add($"{name}  {v.GetProperty("temperatureMax").GetDouble():F0}{unitSymbol} / {v.GetProperty("temperatureMin").GetDouble():F0}{unitSymbol}  {cond}");
+            }
+            return lines.Count == 0 ? "" : "\n\n" + string.Join("\n", lines);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException or TaskCanceledException or FormatException)
+        {
+            Logger.Log($"[WeatherModule] Forecast failed: {ex.GetType().Name}");
+            return "";
         }
     }
 
@@ -246,17 +302,22 @@ public sealed class WeatherModule : IUbarModule
 
     public void OnEnabled()
     {
+        _enabled = true;
         _timer?.Start();
         _ = FetchWeatherAsync();
     }
 
     public void OnDisabled()
     {
+        _enabled = false;
+        _refetch = false;
         _timer?.Stop();
     }
 
     public void Dispose()
     {
+        _enabled = false;
+        UiTokens.Changed -= OnSettingsChanged;
         _timer?.Stop();
         _timer = null;
         _http.Dispose();

@@ -1,0 +1,22 @@
+<!--
+  UBAR MSI. Build with build-msi.ps1, which publishes the apps into obj\publish first.
+  WiX v5 (MS-RL licence; v6+ needs its maintenance-fee EULA accepted).
+-->
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputName>UBAR-Setup</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">3.0.0</ProductVersion>
+    <PublishRoot Condition="'$(PublishRoot)' == ''">$(MSBuildProjectDirectory)\obj\publish</PublishRoot>
+    <!-- False positives: ICE38/43/57 flag per-machine Start menu shortcuts; ICE03 flags odd language ids
+         in the version resources of some third-party DLLs. -->
+    <SuppressIces>ICE03;ICE38;ICE43;ICE57</SuppressIces>
+    <!-- The bundle (UBAR-Setup.exe) is its own project. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Bundle\**</DefaultItemExcludes>
+    <DefineConstants>PublishRoot=$(PublishRoot);ProductVersion=$(ProductVersion)</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

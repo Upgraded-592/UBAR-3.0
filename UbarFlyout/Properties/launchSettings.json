@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "UbarFlyout (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "UbarFlyout (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

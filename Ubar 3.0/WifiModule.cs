@@ -383,6 +383,7 @@ public sealed class WifiModule : IUbarModule
         {
             Content = _flyoutBorder,
             Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
+            ShouldConstrainToRootBounds = false, // the bar window is one row tall; draw the panel in its own window
         };
         _flyout.Closed += (_, _) => _isFlyoutOpen = false;
     }
@@ -448,25 +449,19 @@ public sealed class WifiModule : IUbarModule
 
     private void OnToggleClick(object sender, RoutedEventArgs e)
     {
+        // Same as Bluetooth: the panel is built once in Initialize; a click toggles it.
+        // (Rebuilding here and adding a PointerPressed handler meant the first click never opened it.)
         if (_flyout == null || _root == null) return;
-
-        // Build flyout (shown directly on the bar)
-        BuildFlyout();
-
-        _root.PointerPressed += (s, e) =>
+        if (_isFlyoutOpen)
         {
-            if (_flyout == null || _root == null) return;
-            if (_isFlyoutOpen)
-            {
-                _flyout.Hide();
-                _isFlyoutOpen = false;
-            }
-            else
-            {
-                _flyout.ShowAt(_root);
-                _isFlyoutOpen = true;
-            }
-        };
+            _flyout.Hide();
+            _isFlyoutOpen = false;
+        }
+        else
+        {
+            _flyout.ShowAt(_root);
+            _isFlyoutOpen = true;
+        }
     }
 
     private async Task ToggleRadioAsync(bool turnOn)

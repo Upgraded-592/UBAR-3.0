@@ -17,6 +17,7 @@ namespace Ubar3;
 public partial class App : Application
 {
     private Window? _window;
+    private static System.Threading.Mutex? _instanceMutex; // held for the process lifetime
     public static MainWindow? MainWindowInstance { get; private set; }
     public static HardwareMonitoringService Metrics { get; private set; } = null!;
     public static ModuleManager Modules { get; private set; } = null!;
@@ -47,7 +48,22 @@ public partial class App : Application
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
         Logger.Log("[App] OnLaunched ENTER");
-        
+
+        // One bar per install folder: the sign-in Run key plus a manual start must not stack two bars.
+        // Keyed on the folder so a dev build elsewhere can still run beside the installed one.
+        var folderKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(AppContext.BaseDirectory.ToLowerInvariant())))[..16];
+        _instanceMutex = new System.Threading.Mutex(true, @"Local\UBAR-" + folderKey, out bool firstInstance);
+        if (!firstInstance)
+        {
+            Logger.Log("[App] UBAR from this folder is already running; exiting");
+            Exit();
+            return;
+        }
+
+        // 0. Appearance tokens first: modules read them while building their views.
+        UiTokens.Initialize();
+
         // 1. Create shared metrics service
         Metrics = new HardwareMonitoringService();
 
@@ -80,6 +96,14 @@ public partial class App : Application
         Modules.RegisterModule(new MusicModule());
         Modules.RegisterModule(new BluetoothModule());
         Modules.RegisterModule(new WifiModule());
+        Modules.RegisterModule(new NetworkModule());
+        Modules.RegisterModule(new VolumeModule());
+        Modules.RegisterModule(new MicModule());
+        Modules.RegisterModule(new PrivacyModule());
+        Modules.RegisterModule(new DiskModule());
+        Modules.RegisterModule(new FocusTimerModule());
+        Modules.RegisterModule(new PowerModeModule());
+        Modules.RegisterModule(new BambuModule());
         Modules.RegisterModule(new ExitModule());
 
         // 6. Initialize (creates views, enables visible modules)
@@ -89,10 +113,6 @@ public partial class App : Application
         MainWindowInstance = (MainWindow)_window;
         _window.Activate();
 
-        // Overlay window that hosts flyouts beyond the bar's bounds.
-        // DISABLED: the secondary window was blocking input to the bar.
-        // Flyouts now show directly on the bar (clipped to bar bounds).
-        // FlyoutHost.Initialize();
         _window.Activate();
     }
 }

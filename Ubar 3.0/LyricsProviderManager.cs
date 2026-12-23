@@ -22,6 +22,7 @@ namespace Ubar3;
 /// MusicPlayerWindow.KaraokeWord objects.
 ///
 /// Provider routes:
+///  0. Better Lyrics Unison (highest priority)
 ///  1. Spicy Lyrics
 ///  2. AMLL search
 ///  3. Better Lyrics TTML
@@ -106,9 +107,8 @@ public sealed class LyricsProviderManager
     /// <summary>
     /// Finds lyrics using the available providers and returns the strongest
     /// candidate found.
-    ///
     /// spotifyTrackId is optional, but required by Spicy Lyrics.
-    /// isrc is optional, but helps LRCLIB and lrc.red find the exact recording.
+    /// isrc is optional, but helps AMLL LRCLIB and lrc.red find the exact recording.
     /// durationSeconds is optional and helps rank matching results.
     /// </summary>
     public async Task<LyricsCandidate?> GetLyricsAsync(
@@ -131,49 +131,67 @@ public sealed class LyricsProviderManager
         title = CleanQuery(title);
         artist = CleanQuery(artist);
 
+        // One shared budget: the slowest provider must not hold the lyrics back.
+        // Cancelled early when a top-priority provider returns word-synced lyrics,
+        // because nothing lower can outscore it.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(OverallBudget);
+        CancellationToken token = budget.Token;
+
+        Task<LyricsCandidate?> StopOthersWhenWordSynced(Task<LyricsCandidate?> job) =>
+            job.ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully && t.Result is { IsWordSynced: true })
+                    budget.Cancel();
+                return t;
+            }, TaskScheduler.Default).Unwrap();
+
         var jobs = new List<Task<LyricsCandidate?>>
         {
-            TrySpicyAsync(
-                title, artist, spotifyTrackId, cancellationToken),
+            StopOthersWhenWordSynced(TryUnisonAsync(
+                title, artist, durationSeconds, token)),
+
+            StopOthersWhenWordSynced(TrySpicyAsync(
+                title, artist, spotifyTrackId, token)),
 
             TryAmllSearchAsync(
-                title, artist, cancellationToken),
+                title, artist, durationSeconds, token),
 
             TryBetterLyricsTtmlAsync(
-                title, artist, album, durationSeconds, cancellationToken),
+                title, artist, album, durationSeconds, token),
 
             TryBetterLyricsKugouAsync(
-                title, artist, cancellationToken),
+                title, artist, token),
 
             TryBetterLyricsQqAsync(
-                title, artist, cancellationToken),
+                title, artist, token),
 
             TryKuGouAsync(
-                title, artist, album, durationSeconds, cancellationToken),
+                title, artist, durationSeconds, token),
 
             Kuwo.FetchAsync(
-                title, artist, cancellationToken),
-            
+                title, artist, token),
+
             QQ.FetchAsync(
-                title, artist, cancellationToken),
+                title, artist, token),
 
             TryLrcCxAsync(
-                title, artist, cancellationToken),
+                title, artist, token),
 
             TryLrcLibAsync(
-                title, artist, isrc, durationSeconds, cancellationToken),
+                title, artist, durationSeconds, token),
 
             TryAmllLrcLibAsync(
-                title, artist, isrc, durationSeconds, cancellationToken),
+                title, artist, isrc, durationSeconds, token),
 
             TryLrcRedAsync(
-                title, artist, isrc, cancellationToken),
+                isrc, token),
 
             TryNetEaseAsync(
-                title, artist, cancellationToken),
+                title, artist, durationSeconds, token),
 
             TryLyricsOvhAsync(
-                title, artist, cancellationToken),
+                title, artist, token),
 
         };
 
@@ -188,14 +206,18 @@ public sealed class LyricsProviderManager
                 {
                     return await job;
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    // Stopped by the shared budget or the early exit: expected, not a failure.
+                    return null;
+                }
                 catch (Exception ex)
                 {
-                    Console.WriteLine(
-                        $"[Lyrics] Provider task failed: {ex.Message}");
+                    Logger.Log($"[Lyrics] Provider task failed: {ex.GetType().Name}: {ex.Message}");
 
                     return null;
                 }
@@ -207,9 +229,30 @@ public sealed class LyricsProviderManager
 
                 if (IsKnownPlaceholder(candidate))
                 {
-                    Console.WriteLine(
-                        $"[Lyrics] Rejected placeholder from {candidate.Provider}");
+                    Logger.Log($"[Lyrics] Rejected placeholder from {candidate.Provider}");
                     continue;
+                }
+
+                StripLeadingCreditLines(candidate);
+                if (candidate.Words.Count == 0)
+                    continue;
+
+                // Providers without title/artist metadata (lrc.cx, lrc.red) can return a
+                // different song; its lyrics will not fit the playing track's length.
+                if (durationSeconds is > 30 && !candidate.IsUnsynchronized &&
+                    candidate.Words.Max(word => word.StartTime) > durationSeconds.Value + 15)
+                {
+                    Logger.Log($"[Lyrics] Rejected {candidate.Provider}: timeline longer than the track");
+                    continue;
+                }
+
+                // KRC/QRC/Kuwo syllables carry their own spacing ("Hel", "lo "); CJK has none.
+                // Either way the display must not add a space after every syllable.
+                if (candidate.IsWordSynced &&
+                    candidate.Words.Any(word => word.Text.Length > 0 && char.IsWhiteSpace(word.Text[^1])))
+                {
+                    foreach (var word in candidate.Words)
+                        word.IsPartOfWord = true;
                 }
 
                 candidate.Score = ScoreCandidate(
@@ -219,30 +262,100 @@ public sealed class LyricsProviderManager
                     durationSeconds
                 );
 
-                Console.WriteLine(
-                    $"[Lyrics] Candidate: {candidate.Provider} | " +
-                    $"Priority: {candidate.ProviderPriority} | " +
-                    $"Score: {candidate.Score} | " +
-                    $"Sync: {candidate.SyncLevel} | " +
-                    $"Words: {candidate.Words.Count}");
-
                 if (best is null || candidate.Score > best.Score)
                     best = candidate;
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception ex)
         {
-            Console.WriteLine(
-                $"[Lyrics] Provider aggregation error: {ex.Message}"
-            );
+            Logger.Log($"[Lyrics] Provider aggregation error: {ex.Message}");
         }
-        Console.WriteLine($"[Lyrics] WINNER: {best?.Provider}");
-        Console.WriteLine($"[Lyrics] Sync level: {best?.SyncLevel}");
+
+        if (best != null)
+            Logger.Log($"[Lyrics] Using {best.Provider} ({best.SyncType}, score {best.Score})");
         return best;
+    }
+
+    private static readonly TimeSpan OverallBudget = TimeSpan.FromSeconds(12);
+
+    // ================================================================
+    // 0. BETTER LYRICS UNISON (community-voted, Apple-style word-synced TTML)
+    // API: https://unison.boidu.dev/docs
+    // ================================================================
+
+    private async Task<LyricsCandidate?> TryUnisonAsync(
+        string title,
+        string artist,
+        double? durationSeconds,
+        CancellationToken cancellationToken)
+    {
+        string url =
+            "https://unison.betterlyrics.org/lyrics" +
+            $"?song={Escape(title)}&artist={Escape(artist)}";
+
+        if (durationSeconds is > 0)
+            url += $"&duration={Math.Round(durationSeconds.Value).ToString(CultureInfo.InvariantCulture)}";
+
+        try
+        {
+            // 404 = no lyrics; 503 = still matching. Either way there is nothing to show yet.
+            using JsonDocument? document = await GetJsonAsync(url, cancellationToken);
+            if (document is null ||
+                !TryGetPropertyIgnoreCase(document.RootElement, "data", out var data) ||
+                data.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            string lyrics = GetString(data, "lyrics") ?? "";
+            string format = GetString(data, "format") ?? "";
+            string syncType = GetString(data, "syncType") ?? "";
+            string confidence = GetString(data, "confidence") ?? "";
+
+            if (string.IsNullOrWhiteSpace(lyrics))
+                return null;
+
+            string attribution = string.IsNullOrEmpty(confidence)
+                ? "Better Lyrics Unison"
+                : $"Better Lyrics Unison · {confidence} confidence";
+
+            if (format.Equals("ttml", StringComparison.OrdinalIgnoreCase))
+            {
+                List<MusicPlayerWindow.KaraokeWord> words = ParseTtml(lyrics, out bool fromSpans);
+                if (words.Count == 0)
+                    return null;
+
+                return new LyricsCandidate
+                {
+                    Provider = "Better Lyrics Unison",
+                    Source = "Unison",
+                    SyncType = fromSpans ? "Syllable" : "Line",
+                    Words = words,
+                    IsWordSynced = fromSpans,
+                    ProviderPriority = 130,
+                    Attribution = attribution
+                };
+            }
+
+            // LRC and plain variants: the LRC parser handles both and flags unsynced text.
+            LyricsCandidate? lrc = ParseLrcCandidate(lyrics, "Better Lyrics Unison", "Unison", 130);
+            if (lrc != null)
+                lrc.Attribution = attribution;
+            return lrc;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogProviderFailure("Better Lyrics Unison", ex);
+            return null;
+        }
     }
 
     // ================================================================
@@ -255,15 +368,17 @@ public sealed class LyricsProviderManager
         string? spotifyTrackId,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(_spicyApiKey) ||
-            string.IsNullOrWhiteSpace(spotifyTrackId) ||
-            spotifyTrackId.Length != 22)
-        {
+        // Without a key Spicy cannot answer, so do not send the track to the ID lookup service either.
+        if (string.IsNullOrWhiteSpace(_spicyApiKey))
             return null;
-        }
 
         try
         {
+            // Only Spicy needs a Spotify ID; resolving it here keeps the lookup off every other provider's path.
+            spotifyTrackId ??= await LinkedUbar.GetLinkedSpotifyTrackIdAsync(title, artist, cancellationToken);
+            if (string.IsNullOrWhiteSpace(spotifyTrackId) || spotifyTrackId.Length != 22)
+                return null;
+
             using var request = new HttpRequestMessage(
                 HttpMethod.Get,
                 $"https://api.spicylyrics.org/v1/lyrics/" +
@@ -321,6 +436,13 @@ public sealed class LyricsProviderManager
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
+                    // OppositeAligned = second singer (shown on the right).
+                    int singer =
+                        TryGetPropertyIgnoreCase(segment, "OppositeAligned", out var opposite) &&
+                        opposite.ValueKind == JsonValueKind.True
+                            ? 2
+                            : 1;
+
                     if (syncType.Equals(
                             "Line",
                             StringComparison.OrdinalIgnoreCase))
@@ -338,7 +460,8 @@ public sealed class LyricsProviderManager
                                     Text = lineText,
                                     StartTime = start,
                                     EndTime = end,
-                                    LineIndex = lineIndex
+                                    LineIndex = lineIndex,
+                                    Singer = singer
                                 }
                             );
                         }
@@ -375,7 +498,11 @@ public sealed class LyricsProviderManager
                                     Text = text,
                                     StartTime = start,
                                     EndTime = end,
-                                    LineIndex = lineIndex
+                                    LineIndex = lineIndex,
+                                    // Spicy marks syllables that join the next one ("Hel"+"lo").
+                                    IsPartOfWord = TryGetPropertyIgnoreCase(syllable, "IsPartOfWord", out var part) &&
+                                                   part.ValueKind == JsonValueKind.True,
+                                    Singer = singer
                                 }
                             );
                         }
@@ -383,7 +510,52 @@ public sealed class LyricsProviderManager
                         candidate.IsWordSynced = true;
                     }
 
+                    // Backing vocals: Background = [{ Syllables, StartTime, EndTime }].
+                    if (TryGetPropertyIgnoreCase(segment, "Background", out var background) &&
+                        background.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (JsonElement group in background.EnumerateArray())
+                        {
+                            if (!TryGetPropertyIgnoreCase(group, "Syllables", out var bgSyllables) ||
+                                bgSyllables.ValueKind != JsonValueKind.Array)
+                            {
+                                continue;
+                            }
+
+                            foreach (JsonElement syllable in bgSyllables.EnumerateArray())
+                            {
+                                string? text = GetString(syllable, "Text");
+                                double start = GetDouble(syllable, "StartTime");
+                                double end = GetDouble(syllable, "EndTime");
+
+                                if (string.IsNullOrEmpty(text) || end <= start)
+                                    continue;
+
+                                candidate.Words.Add(
+                                    new MusicPlayerWindow.KaraokeWord
+                                    {
+                                        Text = text,
+                                        StartTime = start,
+                                        EndTime = end,
+                                        LineIndex = lineIndex,
+                                        IsPartOfWord = TryGetPropertyIgnoreCase(syllable, "IsPartOfWord", out var bgPart) &&
+                                                       bgPart.ValueKind == JsonValueKind.True,
+                                        Singer = singer,
+                                        IsBackground = true
+                                    }
+                                );
+                            }
+                        }
+                    }
+
                     lineIndex++;
+                }
+
+                // Only lay out by singer when there really is a second singer.
+                if (!candidate.Words.Any(w => w.Singer == 2))
+                {
+                    foreach (var w in candidate.Words)
+                        w.Singer = 0;
                 }
             }
 
@@ -413,7 +585,7 @@ public sealed class LyricsProviderManager
 
             return candidate;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -478,6 +650,7 @@ public sealed class LyricsProviderManager
     private async Task<LyricsCandidate?> TryAmllSearchAsync(
         string title,
         string artist,
+        double? durationSeconds,
         CancellationToken cancellationToken)
     {
         string url =
@@ -509,6 +682,9 @@ public sealed class LyricsProviderManager
             {
                 foreach (JsonElement item in results.EnumerateArray())
                 {
+                    if (!ItemMatchesTrack(item, title, artist, durationSeconds))
+                        continue;
+
                     string text =
                         GetString(item, "lyrics") ??
                         GetString(item, "lrc") ??
@@ -527,7 +703,8 @@ public sealed class LyricsProviderManager
                 }
             }
 
-            if (results.ValueKind == JsonValueKind.Object)
+            if (results.ValueKind == JsonValueKind.Object &&
+                ItemMatchesTrack(results, title, artist, durationSeconds))
             {
                 string text =
                     GetString(results, "lyrics") ??
@@ -545,7 +722,7 @@ public sealed class LyricsProviderManager
 
             return null;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -593,7 +770,7 @@ public sealed class LyricsProviderManager
                 return null;
 
             List<MusicPlayerWindow.KaraokeWord> words =
-                ParseTtml(text);
+                ParseTtml(text, out bool fromSpans);
 
             if (words.Count == 0)
             {
@@ -611,14 +788,15 @@ public sealed class LyricsProviderManager
             {
                 Provider = "Better Lyrics TTML",
                 Source = "Better Lyrics",
-                SyncType = "Syllable",
+                // Paragraph-only TTML is line-synced; do not score it as word-synced.
+                SyncType = fromSpans ? "Syllable" : "Line",
                 Words = words,
-                IsWordSynced = true,
+                IsWordSynced = fromSpans,
                 ProviderPriority = 100,
                 Attribution = "Better Lyrics"
             };
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -661,7 +839,7 @@ public sealed class LyricsProviderManager
                 85
             );
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -715,7 +893,7 @@ public sealed class LyricsProviderManager
                 80
             );
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -733,7 +911,6 @@ public sealed class LyricsProviderManager
     private async Task<LyricsCandidate?> TryKuGouAsync(
         string title,
         string artist,
-        string album,
         double? requestedDuration,
         CancellationToken cancellationToken
     )
@@ -741,9 +918,10 @@ public sealed class LyricsProviderManager
         string keyword = $"{artist} {title}";
 
         try {
+            // Each matching song costs up to 1 + 2N requests in series; 3 is plenty.
             string searchUrl = "https://mobileservice.kugou.com/api/v3/search/song" +
                         $"?format=json&keyword={Escape(keyword)}" +
-                        "&page=1&pagesize=8";
+                        "&page=1&pagesize=3";
                 using JsonDocument? search = await GetJsonAsync(
             searchUrl,
             cancellationToken);
@@ -912,7 +1090,7 @@ public sealed class LyricsProviderManager
 
             return null;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -923,25 +1101,71 @@ public sealed class LyricsProviderManager
         }
     }
 
-    private static bool SameTrackText(string actual, string expected)
+    private static readonly Regex NonAlphanumeric = new(@"[^\p{L}\p{N}]", RegexOptions.Compiled);
+    // "(feat. X)", "[Live]", " - Remastered 2011", "feat. X" tails.
+    private static readonly Regex VersionSuffix = new(
+        @"\s*(\(.*?\)|\[.*?\]|\s-\s.*$|\b(feat|ft|featuring)\.?\s.*$)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    internal static bool SameTrackText(string actual, string expected)
     {
-        static string Normalize(string value)
+        static string Normalize(string value) =>
+            NonAlphanumeric.Replace(value.ToLowerInvariant(), "");
+
+        static bool Close(string a, string b)
         {
-            value = value.ToLowerInvariant();
-            return Regex.Replace(value, @"[^\p{L}\p{N}]", "");
+            if (a.Length == 0 || b.Length == 0)
+                return false;
+            if (a == b)
+                return true;
+            // Substring only when the shorter side is long enough to mean something:
+            // "i" or "eve" would otherwise match almost anything.
+            string shorter = a.Length < b.Length ? a : b;
+            string longer = ReferenceEquals(shorter, a) ? b : a;
+            return shorter.Length >= 4 && longer.Contains(shorter);
         }
 
-        string a = Normalize(actual);
-        string b = Normalize(expected);
-
-        return a.Length > 0 &&
-            b.Length > 0 &&
-            (a == b || a.Contains(b) || b.Contains(a));
+        return Close(Normalize(actual), Normalize(expected)) ||
+               Close(Normalize(VersionSuffix.Replace(actual, "")), Normalize(VersionSuffix.Replace(expected, "")));
     }
 
-    // ================================================================
-    // 7. KUWO
-    // ================================================================
+    /// <summary>
+    /// Checks a search result's own title/artist/duration against the playing track.
+    /// Fields a provider does not return are not held against it.
+    /// </summary>
+    private static bool ItemMatchesTrack(JsonElement item, string title, string artist, double? durationSeconds)
+    {
+        if (item.ValueKind != JsonValueKind.Object)
+            return false;
+
+        string? itemTitle = GetString(item, "trackName") ?? GetString(item, "track_name") ??
+                            GetString(item, "title") ?? GetString(item, "name") ?? GetString(item, "songname");
+        if (itemTitle != null && !SameTrackText(itemTitle, title))
+            return false;
+
+        string? itemArtist = GetString(item, "artistName") ?? GetString(item, "artist_name") ??
+                             GetString(item, "artist") ?? GetString(item, "singer");
+        if (itemArtist == null && TryGetPropertyIgnoreCase(item, "artists", out var artists) &&
+            artists.ValueKind == JsonValueKind.Array)
+        {
+            itemArtist = string.Join(" ", artists.EnumerateArray()
+                .Select(a => a.ValueKind == JsonValueKind.String ? a.GetString() : GetString(a, "name")));
+        }
+        if (!string.IsNullOrWhiteSpace(itemArtist) && !SameTrackText(itemArtist, artist))
+            return false;
+
+        if (durationSeconds is > 0 &&
+            TryGetPropertyIgnoreCase(item, "duration", out var d) &&
+            d.ValueKind == JsonValueKind.Number && d.TryGetDouble(out double itemDuration) && itemDuration > 0)
+        {
+            if (itemDuration > 10_000)
+                itemDuration /= 1000; // NetEase reports milliseconds.
+            if (Math.Abs(itemDuration - durationSeconds.Value) > 10)
+                return false;
+        }
+
+        return true;
+    }
 
 
 
@@ -977,7 +1201,7 @@ public sealed class LyricsProviderManager
                 75
             );
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -995,7 +1219,6 @@ public sealed class LyricsProviderManager
     private async Task<LyricsCandidate?> TryLrcLibAsync(
         string title,
         string artist,
-        string? isrc,
         double? durationSeconds,
         CancellationToken cancellationToken)
     {
@@ -1048,6 +1271,9 @@ public sealed class LyricsProviderManager
 
             foreach (JsonElement item in search.RootElement.EnumerateArray())
             {
+                if (!ItemMatchesTrack(item, title, artist, durationSeconds))
+                    continue;
+
                 candidate = CandidateFromLrcLib(
                     item,
                     "LRCLIB",
@@ -1060,7 +1286,7 @@ public sealed class LyricsProviderManager
 
             return null;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -1109,6 +1335,9 @@ public sealed class LyricsProviderManager
             {
                 foreach (JsonElement item in root.EnumerateArray())
                 {
+                    if (!ItemMatchesTrack(item, title, artist, durationSeconds))
+                        continue;
+
                     LyricsCandidate? candidate = CandidateFromLrcLib(
                         item,
                         "AMLL LRCLIB",
@@ -1128,7 +1357,7 @@ public sealed class LyricsProviderManager
                 85
             );
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -1144,8 +1373,6 @@ public sealed class LyricsProviderManager
     // ================================================================
 
     private async Task<LyricsCandidate?> TryLrcRedAsync(
-        string title,
-        string artist,
         string? isrc,
         CancellationToken cancellationToken)
     {
@@ -1175,7 +1402,7 @@ public sealed class LyricsProviderManager
                 90
             );
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -1193,6 +1420,7 @@ public sealed class LyricsProviderManager
     private async Task<LyricsCandidate?> TryNetEaseAsync( // This guy is a problem child, help me
         string title,
         string artist,
+        double? durationSeconds,
         CancellationToken cancellationToken)
     {
         try
@@ -1223,7 +1451,8 @@ public sealed class LyricsProviderManager
             {
                 string? id = GetString(song, "id");
 
-                if (string.IsNullOrWhiteSpace(id))
+                // Search hits are often other songs; only fetch lyrics for this one.
+                if (string.IsNullOrWhiteSpace(id) || !ItemMatchesTrack(song, title, artist, durationSeconds))
                     continue;
 
                 string lyricUrl =
@@ -1259,7 +1488,7 @@ public sealed class LyricsProviderManager
 
             return null;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -1281,7 +1510,7 @@ public sealed class LyricsProviderManager
     {
         string url =
             "https://api.lyrics.ovh/v1/" +
-            $"{EscapePath(artist)}/{EscapePath(title)}";
+            $"{Escape(artist)}/{Escape(title)}";
 
         try
         {
@@ -1320,7 +1549,7 @@ public sealed class LyricsProviderManager
                 Attribution = "Lyrics.ovh"
             };
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
@@ -1410,6 +1639,11 @@ public sealed class LyricsProviderManager
         {
             LrcLine line = parsed[i];
 
+            // Empty-text timestamps mark instrumental gaps: they end the previous
+            // line but are not shown themselves.
+            if (line.Text.Length == 0)
+                continue;
+
             double end = i + 1 < parsed.Count
                 ? parsed[i + 1].Start
                 : line.Start + 4.0;
@@ -1423,10 +1657,13 @@ public sealed class LyricsProviderManager
                     Text = line.Text,
                     StartTime = line.Start,
                     EndTime = end,
-                    LineIndex = i
+                    LineIndex = words.Count
                 }
             );
         }
+
+        if (words.Count == 0)
+            return null;
 
         return new LyricsCandidate
         {
@@ -1440,30 +1677,40 @@ public sealed class LyricsProviderManager
         };
     }
 
+    // Supports [mm:ss.xx], [mm:ss.xxx] and multiple timestamps on the same line.
+    // [0-9], not \d: \d also matches non-ASCII digits that int parsing rejects.
+    private static readonly Regex LrcTimestamp = new(
+        @"\[([0-9]{1,3}):([0-9]{2})(?:[.:]([0-9]{1,3}))?\]",
+        RegexOptions.Compiled);
+
+    private static readonly Regex LrcOffsetTag = new(
+        @"^\s*\[offset:\s*([+-]?[0-9]+)\s*\]",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.Multiline);
+
     private static List<LrcLine> ParseLrcLines(string input)
     {
         var lines = new List<LrcLine>();
 
-        // Supports [mm:ss.xx], [mm:ss.xxx] and multiple timestamps
-        // on the same line.
-        Regex timestampRegex = new(
-            @"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]",
-            RegexOptions.Compiled
-        );
+        // [offset:+500] means lyrics should show 500 ms earlier.
+        double offsetSeconds = 0;
+        Match offsetMatch = LrcOffsetTag.Match(input);
+        if (offsetMatch.Success &&
+            int.TryParse(offsetMatch.Groups[1].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int offsetMs))
+        {
+            offsetSeconds = offsetMs / 1000.0;
+        }
 
         foreach (string rawLine in input.Split(
                      new[] { "\r\n", "\n", "\r" },
                      StringSplitOptions.None))
         {
-            MatchCollection matches = timestampRegex.Matches(rawLine);
+            MatchCollection matches = LrcTimestamp.Matches(rawLine);
 
             if (matches.Count == 0)
                 continue;
 
-            string text = timestampRegex.Replace(rawLine, "").Trim();
-
-            if (string.IsNullOrWhiteSpace(text))
-                continue;
+            // Empty text is kept: it marks where the previous line ends.
+            string text = LrcTimestamp.Replace(rawLine, "").Trim();
 
             foreach (Match match in matches)
             {
@@ -1490,16 +1737,12 @@ public sealed class LyricsProviderManager
 
                 if (fractionText.Length > 0)
                 {
-                    if (fractionText.Length == 1)
-                        fraction = int.Parse(fractionText) / 10.0;
-                    else if (fractionText.Length == 2)
-                        fraction = int.Parse(fractionText) / 100.0;
-                    else
-                        fraction = int.Parse(fractionText) / 1000.0;
+                    int fractionValue = int.Parse(fractionText, CultureInfo.InvariantCulture);
+                    fraction = fractionValue / Math.Pow(10, fractionText.Length);
                 }
 
                 double timestamp =
-                    minutes * 60.0 + seconds + fraction;
+                    Math.Max(0, minutes * 60.0 + seconds + fraction - offsetSeconds);
 
                 lines.Add(new LrcLine(timestamp, text));
             }
@@ -1507,6 +1750,9 @@ public sealed class LyricsProviderManager
 
         return lines;
     }
+
+    private static readonly Regex QrcLine = new(@"\[([0-9]+),([0-9]+)\](.*)", RegexOptions.Compiled);
+    private static readonly Regex QrcWord = new(@"\(([0-9]+),([0-9]+)\)([^()]*)", RegexOptions.Compiled);
 
     private static LyricsCandidate? ParseQrcCandidate(
         string? qrc,
@@ -1522,15 +1768,8 @@ public sealed class LyricsProviderManager
         // QQ QRC commonly uses:
         // [lineStart,lineDuration](wordStart,wordDuration)word...
         // Times in this format are milliseconds.
-        Regex lineRegex = new(
-            @"\[(\d+),(\d+)\](.*)",
-            RegexOptions.Compiled
-        );
-
-        Regex wordRegex = new(
-            @"\((\d+),(\d+)\)([^()]*)",
-            RegexOptions.Compiled
-        );
+        Regex lineRegex = QrcLine;
+        Regex wordRegex = QrcWord;
 
         int lineIndex = 0;
 
@@ -1599,15 +1838,25 @@ public sealed class LyricsProviderManager
     }
 
     private static List<MusicPlayerWindow.KaraokeWord> ParseTtml(
-        string ttml)
+        string ttml,
+        out bool fromSpans)
     {
         var words = new List<MusicPlayerWindow.KaraokeWord>();
+        fromSpans = false;
 
         try
         {
-            XDocument xml = XDocument.Parse(ttml);
+            // Network text: no DTDs (entity-expansion bombs).
+            using var reader = System.Xml.XmlReader.Create(
+                new StringReader(ttml),
+                new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Prohibit });
+            XDocument xml = XDocument.Load(reader);
 
             int lineIndex = 0;
+
+            // ttm:agent -> singer number in order of first appearance
+            // (1 = left, 2 = right, 3+ = centre).
+            var singerOrder = new Dictionary<string, int>();
 
             foreach (XElement paragraph in xml
                          .Descendants()
@@ -1617,6 +1866,18 @@ public sealed class LyricsProviderManager
                 double? paragraphStart = ParseTtmlTime(
                     GetXmlAttribute(paragraph, "begin")
                 );
+
+                string? agent = GetXmlAttribute(paragraph, "agent");
+                int singer = 0;
+                if (!string.IsNullOrEmpty(agent))
+                {
+                    if (!singerOrder.TryGetValue(agent, out singer))
+                    {
+                        singer = singerOrder.Count + 1;
+                        singerOrder[agent] = singer;
+                    }
+                    singer = Math.Min(3, singer);
+                }
 
                 double? paragraphEnd = ParseTtmlTime(
                     GetXmlAttribute(paragraph, "end")
@@ -1644,17 +1905,21 @@ public sealed class LyricsProviderManager
                                 Text = paragraphText,
                                 StartTime = paragraphStart.Value,
                                 EndTime = end,
-                                LineIndex = lineIndex
+                                LineIndex = lineIndex,
+                                Singer = singer
                             }
                         );
                     }
                 }
                 else
                 {
+                    // Leaf spans only: a timed wrapper (e.g. background vocals) around word
+                    // spans would otherwise repeat every word inside it.
                     foreach (XElement span in paragraph
                                  .Descendants()
                                  .Where(element =>
-                                     element.Name.LocalName == "span"))
+                                     element.Name.LocalName == "span" &&
+                                     !element.Elements().Any(child => child.Name.LocalName == "span")))
                     {
                         string text = string.Concat(
                             span.DescendantNodes()
@@ -1678,22 +1943,40 @@ public sealed class LyricsProviderManager
                             continue;
                         }
 
+                        // Apple-style TTML separates words with whitespace text between spans;
+                        // syllables of one word sit back to back ("<span>Hel</span><span>lo</span>").
+                        bool joinsNext = span.NextNode is XElement next && next.Name.LocalName == "span" &&
+                                         !char.IsWhiteSpace(text[^1]);
+
                         words.Add(
                             new MusicPlayerWindow.KaraokeWord
                             {
-                                Text = text,
+                                Text = text.TrimEnd(),
                                 StartTime = start.Value,
                                 EndTime = end.Value,
-                                LineIndex = lineIndex
+                                LineIndex = lineIndex,
+                                IsPartOfWord = joinsNext,
+                                Singer = singer,
+                                IsBackground = span.AncestorsAndSelf()
+                                    .TakeWhile(element => element != paragraph)
+                                    .Any(element => GetXmlAttribute(element, "role") == "x-bg")
                             }
                         );
+                        fromSpans = true;
                     }
                 }
 
                 lineIndex++;
             }
+
+            // Only lay out by singer when there really is a second singer.
+            if (!words.Any(w => w.Singer == 2))
+            {
+                foreach (var w in words)
+                    w.Singer = 0;
+            }
         }
-        catch
+        catch (Exception ex) when (ex is System.Xml.XmlException or FormatException or InvalidOperationException)
         {
             // Not TTML, malformed XML, or an unexpected provider response.
             // Caller may still attempt to parse it as LRC.
@@ -1840,9 +2123,17 @@ public sealed class LyricsProviderManager
                 input,
                 CompressionMode.Decompress);
 
+            // Lyrics are a few KB; cap the output so a hostile payload cannot inflate without bound.
+            const int MaxBytes = 2 * 1024 * 1024;
             using var output = new MemoryStream();
-
-            zlib.CopyTo(output);
+            byte[] buffer = new byte[16 * 1024];
+            int read;
+            while ((read = zlib.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                if (output.Length + read > MaxBytes)
+                    return null;
+                output.Write(buffer, 0, read);
+            }
 
             return Encoding.UTF8.GetString(output.ToArray());
         }
@@ -1855,18 +2146,16 @@ public sealed class LyricsProviderManager
         }
     }
 
+    private static readonly Regex KrcLine = new(@"^\[([0-9]+),([0-9]+)\](.*)$", RegexOptions.Compiled);
+    private static readonly Regex KrcWord = new(@"<([0-9]+),([0-9]+)(?:,[0-9]+)?>((?:(?!<).)*)", RegexOptions.Compiled);
+
     private static List<MusicPlayerWindow.KaraokeWord> ParseKrcWords(
         string krc)
     {
         var words = new List<MusicPlayerWindow.KaraokeWord>();
 
-        Regex lineRegex = new(
-            @"^\[(\d+),(\d+)\](.*)$",
-            RegexOptions.Compiled);
-
-        Regex wordRegex = new(
-            @"<(\d+),(\d+)(?:,\d+)?>((?:(?!<).)*)",
-            RegexOptions.Compiled);
+        Regex lineRegex = KrcLine;
+        Regex wordRegex = KrcWord;
 
         int lineIndex = 0;
 
@@ -1974,6 +2263,26 @@ public sealed class LyricsProviderManager
         // with at least one line identifying the track as lyric-free.
         return lines.Length is >= 1 and <= 3 &&
             NoWordsNote.IsMatch(string.Join(" ", lines));
+    }
+
+    /// <summary>
+    /// Removes the "作曲: ..." / "Lyrics by: ..." credit lines Chinese providers put before the
+    /// first sung line. Only leading lines: a credit-looking line mid-song is left alone.
+    /// </summary>
+    private static void StripLeadingCreditLines(LyricsCandidate candidate)
+    {
+        var creditLines = new HashSet<int>();
+        foreach (var line in candidate.Words.GroupBy(word => word.LineIndex).OrderBy(group => group.Key))
+        {
+            string text = string.Concat(line.Select(word => word.Text)).Trim();
+            if (text.Length > 0 &&
+                !ChineseCredit.IsMatch(text) && !EnglishCredit.IsMatch(text) && !QqCredit.IsMatch(text))
+                break;
+            creditLines.Add(line.Key);
+        }
+
+        if (creditLines.Count > 0)
+            candidate.Words.RemoveAll(word => creditLines.Contains(word.LineIndex));
     }
     private static async Task<JsonDocument?> GetJsonAsync(
         string url,
@@ -2143,19 +2452,18 @@ public sealed class LyricsProviderManager
     private static string Escape(string value) =>
         Uri.EscapeDataString(value);
 
-    private static string EscapePath(string value) =>
-        Uri.EscapeDataString(value);
+    private static readonly Regex Whitespace = new(@"\s+", RegexOptions.Compiled);
 
     private static string CleanQuery(string value)
     {
-        return Regex.Replace(value.Trim(), @"\s+", " ");
+        return Whitespace.Replace(value.Trim(), " ");
     }
 
     private static void LogProviderFailure(
         string provider,
         Exception exception)
     {
-        Console.WriteLine(
+        Logger.Log(
             $"[Lyrics:{provider}] " +
             $"{exception.GetType().Name}: {exception.Message}"
         );
@@ -2295,6 +2603,10 @@ public sealed class LyricsCandidate
             {
                 return LyricsSyncLevel.Static;
             }
+
+            // Spicy and TTML report "Syllable"; it is word-level timing.
+            if (string.Equals(SyncType, "Syllable", StringComparison.OrdinalIgnoreCase))
+                return LyricsSyncLevel.Word;
 
             if (Enum.TryParse<LyricsSyncLevel>(
                     SyncType, true, out var level))

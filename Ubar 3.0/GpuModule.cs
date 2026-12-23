@@ -30,21 +30,26 @@ public sealed class GpuModule : IUbarModule
         {
             Glyph = "\uEDA3",
             FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 13,
-            Opacity = 0.8
         };
-        host.Children.Add(_icon);
+        host.Children.Add(UiTokens.Icon(_icon, 1, dim: true));
 
         // Usage text and bar
         var usagePanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        _text = new TextBlock { Text = "GPU: --%", FontSize = 12, Width = 55, VerticalAlignment = VerticalAlignment.Center };
+        _text = UiTokens.Text(new TextBlock { Text = "GPU: --%", VerticalAlignment = VerticalAlignment.Center }, width: 55);
         usagePanel.Children.Add(_text);
-        _usageBar = new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, CornerRadius = new CornerRadius(2), VerticalAlignment = VerticalAlignment.Center };
+        _usageBar = UiTokens.Round(new ProgressBar { Minimum = 0, Maximum = 100, Width = 40, Height = 4, VerticalAlignment = VerticalAlignment.Center }, 2);
         usagePanel.Children.Add(_usageBar);
         host.Children.Add(usagePanel);
 
+        ModuleUi.AttachDetails(host, _monitor, "Graphics", Details);
         return host;
     }
+
+    internal static string Details(ExtendedSystemMetrics m) =>
+        $"{m.GpuName ?? "GPU"}\n"
+        + $"Usage: {(m.GpuUsagePercent is double u ? $"{u:F0}%" : "not available")}\n"
+        + $"Temperature: {(m.GpuTemperatureCelsius is double t ? $"{t:F0}°C" : "not available")}\n"
+        + $"Video memory: {(m.GpuMemoryUsagePercent is double v ? $"{v:F0}% in use" : "not available")}";
 
     public void OnEnabled() => _monitor?.SubscribeExtended(OnTick);
     public void OnDisabled() => _monitor?.UnsubscribeExtended(OnTick);
@@ -55,46 +60,21 @@ public sealed class GpuModule : IUbarModule
         if (_text == null || _usageBar == null || _icon == null) 
             return;
 
-        bool hasUsage = m.GpuUsagePercent.HasValue;
-
-        if (hasUsage)
+        if (m.GpuUsagePercent is double usage)
         {
-            double usage = m.GpuUsagePercent.GetValueOrDefault();
             _text.Text = $"GPU: {usage:F0}%";
             _usageBar.Value = usage;
-
-            _text.Foreground = usage switch
-            {
-                >= 90 => new SolidColorBrush(Red),
-                >= 70 => new SolidColorBrush(Orange),
-                >= 50 => new SolidColorBrush(Yellow),
-                _ => new SolidColorBrush(LimeGreen)
-            };
-            _usageBar.Foreground = _text.Foreground;
+            var a = UiTokens.General.Alerts;
+            _text.Foreground = ModuleUi.AlertBrush(usage, a.GpuUsageWarn, a.GpuUsageCritical)
+                ?? new SolidColorBrush(usage >= 50 ? Yellow : LimeGreen);
         }
         else
         {
             _text.Text = "GPU: --%";
             _usageBar.Value = 0;
             _text.Foreground = new SolidColorBrush(Gray);
-            _usageBar.Foreground = new SolidColorBrush(Gray);
         }
-
-        // Overall icon color based on GPU usage
-        if (hasUsage)
-        {
-            double usage = m.GpuUsagePercent.GetValueOrDefault();
-            _icon.Foreground = usage switch
-            {
-                >= 90 => new SolidColorBrush(Red),
-                >= 70 => new SolidColorBrush(Orange),
-                >= 50 => new SolidColorBrush(Yellow),
-                _ => new SolidColorBrush(LimeGreen)
-            };
-        }
-        else
-        {
-            _icon.Foreground = new SolidColorBrush(Gray);
-        }
+        _usageBar.Foreground = _text.Foreground;
+        _icon.Foreground = _text.Foreground;
     }
 }

@@ -2,22 +2,32 @@ using System;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Ubar3
 {
+    /// <summary>
+    /// Resolves a Spotify track id (needed only by Spicy Lyrics) through the Linked search service.
+    /// Called only when a Spicy Lyrics key is configured, so the track is not sent anywhere otherwise.
+    /// </summary>
     public static class LinkedUbar
     {
-        private static readonly HttpClient _httpClient = new HttpClient
-        {
-            Timeout = TimeSpan.FromSeconds(10)
-        };
+        private static readonly HttpClient _httpClient = CreateClient();
 
         private const string BaseUrl = "https://linkedapp.ddns.net";
 
+        private static HttpClient CreateClient()
+        {
+            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("UBAR-Lyrics/1.0");
+            return client;
+        }
+
         public static async Task<string?> GetLinkedSpotifyTrackIdAsync(
             string title,
-            string artist)
+            string artist,
+            CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(title) ||
                 string.IsNullOrWhiteSpace(artist))
@@ -34,12 +44,12 @@ namespace Ubar3
                     $"{BaseUrl}/api/search?q={query}&type=track&limit=10&sources=spotify";
 
                 using HttpResponseMessage response =
-                    await _httpClient.GetAsync(url);
+                    await _httpClient.GetAsync(url, cancellationToken);
 
                 if (!response.IsSuccessStatusCode)
                     return null;
 
-                string json = await response.Content.ReadAsStringAsync();
+                string json = await response.Content.ReadAsStringAsync(cancellationToken);
 
                 using JsonDocument document = JsonDocument.Parse(json);
 
@@ -49,10 +59,13 @@ namespace Ubar3
                     artist
                 );
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine(
-                    $"[LinkedUbar] Search failed: {ex.Message}");
+                Logger.Log($"[LinkedUbar] Search failed: {ex.Message}");
 
                 return null;
             }
@@ -70,33 +83,20 @@ namespace Ubar3
                 return null;
             }
 
-            // First pass: look for an exact title + artist match.
             foreach (JsonElement result in results.EnumerateArray())
             {
-                if (!result.TryGetProperty("platform", out JsonElement platform) ||
-                    platform.GetString() != "spotify")
-                {
+                // One malformed entry (a number where a string belongs) must not discard the rest.
+                string? platform = StringOf(result, "platform");
+                string? returnedTitle = StringOf(result, "title");
+                string? returnedArtist = StringOf(result, "artist");
+                string? id = StringOf(result, "platformId");
+
+                if (platform != "spotify" || returnedTitle == null || returnedArtist == null)
                     continue;
-                }
 
-                if (!result.TryGetProperty("title", out JsonElement resultTitle) ||
-                    !result.TryGetProperty("artist", out JsonElement resultArtist) ||
-                    !result.TryGetProperty("platformId", out JsonElement platformId))
-                {
-                    continue;
-                }
-
-                string returnedTitle = resultTitle.GetString() ?? "";
-                string returnedArtist = resultArtist.GetString() ?? "";
-                string id = platformId.GetString() ?? "";
-                Console.WriteLine($"Title is {returnedTitle}");
-                Console.WriteLine($"Artist is {returnedArtist}");
-                Console.WriteLine($"Id is {id}");
-
-                if (string.Equals(returnedTitle, title,
-                        StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(returnedArtist, artist,
-                        StringComparison.OrdinalIgnoreCase) &&
+                // Normalized match: "Song (feat. X)" vs "Song", "A & B" vs "A, B".
+                if (LyricsProviderManager.SameTrackText(returnedTitle, title) &&
+                    LyricsProviderManager.SameTrackText(returnedArtist, artist) &&
                     IsValidSpotifyTrackId(id))
                 {
                     return id;
@@ -105,7 +105,14 @@ namespace Ubar3
 
             return null;
         }
-    
+
+        private static string? StringOf(JsonElement element, string name) =>
+            element.ValueKind == JsonValueKind.Object &&
+            element.TryGetProperty(name, out JsonElement value) &&
+            value.ValueKind == JsonValueKind.String
+                ? value.GetString()
+                : null;
+
         private static bool IsValidSpotifyTrackId(string? id)
         {
             return id is { Length: 22 } &&

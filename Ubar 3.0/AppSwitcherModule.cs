@@ -189,18 +189,17 @@ public sealed class AppSwitcherModule : IUbarModule
 
     private Button BuildAppButton(AppEntry entry)
     {
-        var btn = new Button
+        var btn = UiTokens.Round(new Button
         {
             Padding = new Thickness(4),
             MinWidth = 34,
             MinHeight = 34,
-            CornerRadius = new CornerRadius(8),
             Background = null,
             BorderThickness = new Thickness(0),
             Content = BuildIconContent(entry.ExePath),
             CanDrag = true,
             AllowDrop = true,
-        };
+        }, 8);
         ToolTipService.SetToolTip(btn, entry.Name);
         btn.Click += (_, _) => FocusEntry(entry);
 
@@ -228,18 +227,17 @@ public sealed class AppSwitcherModule : IUbarModule
 
     private Button BuildGroupButton(AppGroup g)
     {
-        var btn = new Button
+        var btn = UiTokens.Round(new Button
         {
             Padding = new Thickness(4),
             MinWidth = 34,
             MinHeight = 34,
-            CornerRadius = new CornerRadius(8),
             Background = null,
             BorderThickness = new Thickness(0),
             Content = BuildMergedIconContent(g),
             CanDrag = false,
             AllowDrop = false,
-        };
+        }, 8);
         ToolTipService.SetToolTip(btn, $"{g.Left.Name} | {g.Right.Name} (split screen — right-click to ungroup)");
         btn.Click += (_, _) =>
         {
@@ -259,24 +257,22 @@ public sealed class AppSwitcherModule : IUbarModule
     {
         var src = AppIconHelper.GetIconImageSource(exePath);
         if (src != null) return new Image { Source = src, Width = 22, Height = 22 };
-        return new FontIcon
+        return UiTokens.Icon(new FontIcon
         {
             Glyph = "\uE7C4",
             FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 16,
-        };
+        }, 4);
     }
 
     private FrameworkElement BuildMergedIconContent(AppGroup g)
     {
         var src = AppIconHelper.GetMergedIconSource(g.Left.ExePath, g.Right.ExePath);
         if (src != null) return new Image { Source = src, Width = 22, Height = 22 };
-        return new FontIcon
+        return UiTokens.Icon(new FontIcon
         {
             Glyph = "\uE8CB", // MultiSelect fallback
             FontFamily = new FontFamily("Segoe Fluent Icons"),
-            FontSize = 16,
-        };
+        }, 4);
     }
 
     // ------------------------------------------------------------------ behavior

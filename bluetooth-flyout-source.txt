@@ -1,0 +1,829 @@
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\BluetoothModule.cs ==========
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Enumeration;
+using Windows.Devices.Radios;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+
+namespace Ubar3;
+
+/// <summary>UBAR's compact Bluetooth status chip. Full Bluetooth UI/actions live in UbarFlyout.</summary>
+public sealed class BluetoothModule : IUbarModule
+{
+    public string Id => "bluetooth";
+    public string DisplayName => "Bluetooth";
+    public string Glyph => "\uE702";
+    public ModuleAlignment DefaultAlignment => ModuleAlignment.Right;
+    public int DefaultOrder => 0;
+
+    private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
+    private readonly HashSet<string> _ids = new(StringComparer.OrdinalIgnoreCase);
+    private Button? _button;
+    private TextBlock? _status;
+    private FontIcon? _icon;
+    private Radio? _radio;
+    private DeviceWatcher? _watcher;
+    private DispatcherQueueTimer? _timer;
+    private bool _disposed, _flyoutOpen;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool ClientToScreen(nint hwnd, ref Point point);
+
+    public FrameworkElement Initialize(ModuleContext context)
+    {
+        _icon = new FontIcon { Glyph = Glyph, FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe Fluent Icons"), FontSize = 16, VerticalAlignment = VerticalAlignment.Center };
+        _status = new TextBlock { Text = "Loading...", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6,0,0,0) };
+        _button = new Button
+        {
+            Padding = new Thickness(10,4,10,4),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SystemControlBackgroundChromeMediumBrush"],
+            BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(16),
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { _icon, _status } }
+        };
+        ToolTipService.SetToolTip(_button, "Click to open Bluetooth devices");
+        _button.Click += Button_Click;
+        _timer = _dispatcher.CreateTimer(); _timer.Interval = TimeSpan.FromSeconds(5);
+        _timer.Tick += async (_, _) => await RefreshStatusAsync(); _timer.Start();
+        _ = InitialiseAsync();
+        return new Border { Child = _button, CornerRadius = new CornerRadius(16), Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SystemControlBackgroundChromeMediumBrush"] };
+    }
+
+    private async void Button_Click(object sender, RoutedEventArgs e)
+    {
+        await SendFlyoutAsync(_flyoutOpen ? "Hide" : "Open");
+        _flyoutOpen = !_flyoutOpen;
+    }
+    private async Task SendFlyoutAsync(string action)
+    {
+        try
+        {
+            if (_button is null) return;
+            var p = _button.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0,0));
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindowInstance);
+            var screen = new Point((int)p.X,(int)p.Y);
+            if (!ClientToScreen(hwnd, ref screen)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            await using var pipe = new NamedPipeClientStream(".", "UBAR3.FlyoutHost", PipeDirection.Out, PipeOptions.Asynchronous);
+            await pipe.ConnectAsync(3000);
+            var command = new { Action = action, FlyoutId = "bluetooth", ScreenX = screen.X - 250, ScreenY = 65,
+                ScreenLeft = screen.X, ScreenTop = screen.Y, ScreenRight = screen.X + (int)_button.ActualWidth, ScreenBottom = screen.Y + (int)_button.ActualHeight };
+            await using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen:true);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(command)); await writer.FlushAsync();
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Bluetooth flyout IPC failed: {ex.Message}"); _flyoutOpen = false; }
+    }
+
+    private async Task InitialiseAsync()
+    {
+        try
+        {
+            _radio = (await Radio.GetRadiosAsync()).FirstOrDefault(r => r.Kind == RadioKind.Bluetooth);
+            if (_radio is null) { SetStatus("Off", false); return; }
+            _radio.StateChanged += (_, _) => _dispatcher.TryEnqueue(async () => await RefreshStatusAsync());
+            _watcher = DeviceInformation.CreateWatcher(BluetoothDevice.GetDeviceSelectorFromPairingState(true));
+            _watcher.Added += (_, info) => _dispatcher.TryEnqueue(() => _ids.Add(info.Id));
+            _watcher.Updated += (_, _) => _dispatcher.TryEnqueue(async () => await RefreshStatusAsync());
+            _watcher.Removed += (_, update) => _dispatcher.TryEnqueue(() => _ids.Remove(update.Id));
+            _watcher.EnumerationCompleted += (_, _) => _dispatcher.TryEnqueue(async () => await RefreshStatusAsync());
+            _watcher.Start(); await RefreshStatusAsync();
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Bluetooth indicator init failed: {ex.Message}"); SetStatus("Off", false); }
+    }
+
+    private async Task RefreshStatusAsync()
+    {
+        if (_disposed) return;
+        if (_radio is null || _radio.State != RadioState.On) { SetStatus("Off", false); return; }
+        int connected = 0;
+        foreach (var id in _ids.ToArray())
+        {
+            try { using var d = await BluetoothDevice.FromIdAsync(id); if (d?.ConnectionStatus == BluetoothConnectionStatus.Connected) connected++; }
+            catch { }
+        }
+        SetStatus(connected > 0 ? $"{connected} Connected" : "On", true);
+    }
+    private void SetStatus(string text, bool on) => _dispatcher.TryEnqueue(() =>
+    {
+        if (_disposed) return;
+        if (_status is not null) _status.Text = text;
+        if (_icon is not null)
+        {
+            _icon.Glyph = on ? "\uE702" : "\uE703";
+            try { _icon.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[on ? "AccentFillColorDefaultBrush" : "TextFillColorSecondaryBrush"]; } catch { }
+        }
+    });
+    public void OnEnabled() => _timer?.Start();
+    public void OnDisabled() => _timer?.Stop();
+    public void Dispose()
+    {
+        if (_disposed) return; _disposed = true; _timer?.Stop();
+        if (_watcher is not null) { try { _watcher.Stop(); } catch { } _watcher = null; }
+        _radio = null;
+    }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\FlyoutGod.cs ==========
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+
+namespace Ubar3;
+
+/// <summary>
+/// Controls the persistent external WinUI flyout host.
+/// </summary>
+public static class FlyoutGod
+{
+    private const string PipeName = "UBAR3.FlyoutHost";
+    private const string HostExecutable = "UbarFlyout.exe";
+
+    private static readonly SemaphoreSlim RequestLock = new(1, 1);
+
+    private static Process? _hostProcess;
+
+    public static async Task ShowAsync(
+        string flyoutId,
+        int screenX,
+        int screenY,
+        CancellationToken cancellationToken = default)
+    {
+        await SendRequestAsync(
+            new FlyoutRequest("show", flyoutId, screenX, screenY),
+            startHost: true,
+            cancellationToken);
+    }
+
+    public static async Task HideAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await SendRequestAsync(
+            new FlyoutRequest("hide", string.Empty, 0, 0),
+            startHost: false,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Stops the flyout host when UBAR is closing.
+    /// </summary>
+    public static async Task ShutdownAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await SendRequestAsync(
+            new FlyoutRequest("shutdown", string.Empty, 0, 0),
+            startHost: false,
+            cancellationToken);
+
+        if (_hostProcess is not null)
+        {
+            try
+            {
+                await _hostProcess.WaitForExitAsync(cancellationToken);
+            }
+            catch (InvalidOperationException)
+            {
+                // The process has already exited.
+            }
+            finally
+            {
+                _hostProcess.Dispose();
+                _hostProcess = null;
+            }
+        }
+    }
+
+    private static async Task SendRequestAsync(
+        FlyoutRequest request,
+        bool startHost,
+        CancellationToken cancellationToken)
+    {
+        await RequestLock.WaitAsync(cancellationToken);
+
+        try
+        {
+            if (startHost)
+            {
+                EnsureHostStarted();
+            }
+            else if (_hostProcess is null || _hostProcess.HasExited)
+            {
+                return;
+            }
+
+            using var pipe = new NamedPipeClientStream(
+                ".",
+                PipeName,
+                PipeDirection.Out,
+                PipeOptions.Asynchronous);
+
+            await pipe.ConnectAsync(3000, cancellationToken);
+
+            await using var writer = new StreamWriter(
+                pipe,
+                new UTF8Encoding(false),
+                leaveOpen: true);
+
+            await writer.WriteLineAsync(
+                JsonSerializer.Serialize(request).AsMemory(),
+                cancellationToken);
+
+            await writer.FlushAsync(cancellationToken);
+        }
+        finally
+        {
+            RequestLock.Release();
+        }
+    }
+
+    private static void EnsureHostStarted()
+    {
+        if (_hostProcess is { HasExited: false })
+            return;
+
+        string executablePath = Path.Combine(
+            AppContext.BaseDirectory,
+            HostExecutable);
+
+        if (!File.Exists(executablePath))
+        {
+            throw new FileNotFoundException(
+                "The flyout host executable was not found. " +
+                "Build and deploy UbarFlyout.exe beside UBAR.",
+                executablePath);
+        }
+
+        _hostProcess = Process.Start(new ProcessStartInfo
+        {
+            FileName = executablePath,
+            WorkingDirectory = Path.GetDirectoryName(executablePath)!,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        });
+
+        if (_hostProcess is null)
+        {
+            throw new InvalidOperationException(
+                "Failed to start the UBAR flyout host.");
+        }
+    }
+
+    private sealed record FlyoutRequest(
+        string Action,
+        string FlyoutId,
+        int X,
+        int Y);
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\FlyoutProtocol.cs ==========
+namespace UbarFlyout.Protocol;
+
+public sealed class FlyoutMessage
+{
+    public string Type { get; set; } = "Command";
+    public string Action { get; set; } = "";
+    public string FlyoutId { get; set; } = "";
+
+    public string RequestId { get; set; } = "";
+    public string? Payload { get; set; }
+
+    public int ScreenX { get; set; }
+    public int ScreenY { get; set; }
+    public int ScreenLeft { get; set; }
+    public int ScreenTop { get; set; }
+    public int ScreenRight { get; set; }
+    public int ScreenBottom { get; set; }
+}
+
+public sealed class BluetoothDeviceDto
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Status { get; set; } = "";
+    public bool IsConnected { get; set; }
+    public bool IsPaired { get; set; }
+    public bool CanConnect { get; set; }
+}
+
+public sealed class BluetoothStateDto
+{
+    public bool RadioAvailable { get; set; }
+    public bool RadioOn { get; set; }
+    public string Status { get; set; } = "";
+    public List<BluetoothDeviceDto> Devices { get; set; } = new();
+}
+
+public sealed class BluetoothActionDto
+{
+    public string DeviceId { get; set; } = "";
+    public string? Name { get; set; }
+    public bool? Enabled { get; set; }
+}
+
+public sealed class BluetoothResultDto
+{
+    public bool Success { get; set; }
+    public string Message { get; set; } = "";
+    public BluetoothStateDto? State { get; set; }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\Ubar 3.0\MainWindow.xaml.cs ==========
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Input;
+
+namespace Ubar3;
+
+/// <summary>
+/// Top-of-screen, 60 px-tall desktop app bar. Reserves the top strip of the
+/// primary monitor so maximized / snapped windows stop below the bar.
+/// </summary>
+public sealed partial class MainWindow : Window
+{
+    private AppBarManager? _appBar;
+
+    public MainWindow()
+    {
+        Logger.Log("MainWindow constructor started.");
+        InitializeComponent();
+
+        AppWindow.Title = "Ubar 3.0";
+        AppWindow.SetIcon("Assets/AppIcon.ico");
+
+        RootFrame.Navigate(typeof(MainPage));
+
+        _appBar = new AppBarManager(this);
+        Activated += OnFirstActivated;
+        Closed += OnClosed;
+        
+        // Debug: global pointer pressed handler on window content
+        if (this.Content is FrameworkElement content)
+        {
+            content.PointerPressed += (s, e) => Logger.Log($"[MainWindow] Content PointerPressed: {e.GetCurrentPoint(content).Position.X},{e.GetCurrentPoint(content).Position.Y}, Handled={e.Handled}");
+            Logger.Log($"[MainWindow] Content PointerPressed handler attached");
+        }
+        else
+        {
+            // Content not ready yet, try after navigation
+            RootFrame.Navigated += (s, e) =>
+            {
+                if (this.Content is FrameworkElement c)
+                {
+                    c.PointerPressed += (s, e) => Logger.Log($"[MainWindow] Content PointerPressed (Navigated): {e.GetCurrentPoint(c).Position.X},{e.GetCurrentPoint(c).Position.Y}, Handled={e.Handled}");
+                    Logger.Log($"[MainWindow] Content PointerPressed handler attached (Navigated)");
+                }
+            };
+        }
+        
+        Logger.Log("MainWindow constructor finished.");
+    }
+
+    private void OnFirstActivated(object sender, WindowActivatedEventArgs e)
+    {
+        Logger.Log("MainWindow.OnFirstActivated triggered.");
+        Activated -= OnFirstActivated;
+        _appBar?.Register();
+    }
+
+    private void OnClosed(object sender, WindowEventArgs args)
+    {
+        Logger.Log("MainWindow.Closed event triggered.");
+        _appBar?.Dispose();
+        _appBar = null;
+    }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\UbarFlyout\FlyoutProtocol.cs ==========
+
+namespace UbarFlyout.Protocol;
+
+public sealed class FlyoutMessage
+{
+    public string Type { get; set; } = "Command";
+    public string Action { get; set; } = "";
+    public string FlyoutId { get; set; } = "";
+
+    public string RequestId { get; set; } = "";
+    public string? Payload { get; set; }
+
+    public int ScreenX { get; set; }
+    public int ScreenY { get; set; }
+    public int ScreenLeft { get; set; }
+    public int ScreenTop { get; set; }
+    public int ScreenRight { get; set; }
+    public int ScreenBottom { get; set; }
+}
+
+public sealed class BluetoothDeviceDto
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Status { get; set; } = "";
+    public bool IsConnected { get; set; }
+    public bool IsPaired { get; set; }
+    public bool CanConnect { get; set; }
+}
+
+public sealed class BluetoothStateDto
+{
+    public bool RadioAvailable { get; set; }
+    public bool RadioOn { get; set; }
+    public string Status { get; set; } = "";
+    public List<BluetoothDeviceDto> Devices { get; set; } = new();
+}
+
+public sealed class BluetoothActionDto
+{
+    public string DeviceId { get; set; } = "";
+    public string? Name { get; set; }
+    public bool? Enabled { get; set; }
+}
+
+public sealed class BluetoothResultDto
+{
+    public bool Success { get; set; }
+    public string Message { get; set; } = "";
+    public BluetoothStateDto? State { get; set; }
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\UbarFlyout\MainWindow.xaml.cs ==========
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Composition;
+using Windows.Graphics;
+using Windows.UI;
+using static Microsoft.UI.Colors;
+using WinRT;
+using WinRT.Interop;
+
+namespace UbarFlyout;
+
+public sealed partial class MainWindow : Window
+{
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr CreateRoundRectRgn(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        int ellipseWidth,
+        int ellipseHeight);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int SetWindowRgn(
+        IntPtr hWnd,
+        IntPtr hRgn,
+        bool redraw);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr hObject);
+
+    private static void ApplyRoundedRegion(
+        IntPtr hwnd,
+        int width,
+        int height,
+        int radius)
+    {
+        IntPtr region = CreateRoundRectRgn(
+            0,
+            0,
+            width + 1,
+            height + 1,
+            radius * 2,
+            radius * 2);
+
+        if (region == IntPtr.Zero)
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+
+        if (SetWindowRgn(hwnd, region, true) == 0)
+        {
+            int error = Marshal.GetLastWin32Error();
+            DeleteObject(region);
+            throw new Win32Exception(error);
+        }
+
+        // Windows owns the region after SetWindowRgn succeeds.
+    }
+    private const int GWL_STYLE = -16;
+    private const int GWL_EXSTYLE = -20;
+
+    private const long WS_POPUP = 0x80000000L;
+    private const long WS_CAPTION = 0x00C00000L;
+    private const long WS_THICKFRAME = 0x00040000L;
+    private const long WS_SYSMENU = 0x00080000L;
+    private const long WS_MINIMIZEBOX = 0x00020000L;
+    private const long WS_MAXIMIZEBOX = 0x00010000L;
+
+    private const long WS_EX_TOOLWINDOW = 0x00000080L;
+    private const long WS_EX_NOACTIVATE = 0x08000000L;
+
+    private const uint SW_HIDE = 0;
+    private const uint SW_SHOWNOACTIVATE = 4;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+    private const uint SWP_NOOWNERZORDER = 0x0200;
+
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private readonly IntPtr _hwnd;
+    private readonly AppWindow _appWindow;
+    private MainPage? _page;
+    private bool _isVisible;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        // WinUI 3 draws through DirectComposition. WS_EX_LAYERED alone does not
+        // make its XAML surface transparent; give the composition tree an actual
+        // alpha-zero system backdrop instead. This is the important transparency fix.
+
+        _hwnd = WindowNative.GetWindowHandle(this);
+        _appWindow = AppWindow;
+
+        RootFrame.Navigate(typeof(MainPage));
+        _page = RootFrame.Content as MainPage;
+
+        if (_page is not null)
+        {
+            _page.DismissRequested += (_, _) => HideFlyout();
+        }
+
+        ConfigureOverlayWindow();
+        HideFlyout();
+    }
+
+    /// <summary>
+    /// Shows the full-screen transparent host. The actual flyout panel is drawn
+    /// inside MainPage at the requested screen position.
+    /// </summary>
+    public void ShowFlyout(
+        int screenX,
+        int screenY,
+        int width = 360,
+        int height = 390,
+        string flyoutId = "calendar")
+    {
+        if (string.Equals(flyoutId, "bluetooth", StringComparison.OrdinalIgnoreCase))
+        {
+            width = 500;
+            height = 450;
+        }
+        if (width < 1 || height < 1)
+            throw new ArgumentOutOfRangeException(nameof(width), "Flyout dimensions must be positive.");
+
+        if (_page is null)
+            return;
+
+        var display = DisplayArea.GetFromPoint(new PointInt32(screenX, screenY), DisplayAreaFallback.Nearest);
+        var area = display.WorkArea;
+
+        // Position the panel relative to the overlay window's monitor work-area origin.
+        _page.SetFlyoutBounds(screenX - area.X, screenY - area.Y, width, height);
+        _appWindow.MoveAndResize(area);
+
+        if (!SetWindowPos(_hwnd, HWND_TOPMOST, area.X, area.Y, area.Width, area.Height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_NOOWNERZORDER))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        _isVisible = true;
+        ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
+        _page.ShowPanel(flyoutId);
+    }
+
+    public void HideFlyout()
+    {
+        _isVisible = false;
+        _page?.HidePanel();
+        if (_hwnd != IntPtr.Zero)
+            ShowWindow(_hwnd, SW_HIDE);
+    }
+
+    private void ConfigureOverlayWindow()
+    {
+        long style = GetWindowLongPtr(_hwnd, GWL_STYLE).ToInt64();
+        style &= ~(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+        style |= WS_POPUP;
+        SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(style));
+
+        long exStyle = GetWindowLongPtr(_hwnd, GWL_EXSTYLE).ToInt64();
+        // Do not set WS_EX_LAYERED here: WinUI 3 renders via DirectComposition,
+        // and the GDI layered-window color-key path is not compatible with it.
+        exStyle |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        SetWindowLongPtr(_hwnd, GWL_EXSTYLE, new IntPtr(exStyle));
+
+        // The XAML root draws transparent except for the panel.
+        _appWindow.IsShownInSwitchers = false;
+        _appWindow.MoveAndResize(new RectInt32(0, 0, 1, 1));
+
+        if (!SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 1, 1,
+                SWP_NOACTIVATE | SWP_FRAMECHANGED))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
+
+    //private void ConfigureTransparentComposition()
+    //{
+    //    this.SystemBackdrop = null; //new Microsoft.UI.Xaml.Media.DesktopAcrylicBackdrop();
+    //}
+
+    private static IntPtr GetWindowLongPtr(IntPtr hWnd, int index) =>
+        IntPtr.Size == 8
+            ? GetWindowLongPtr64(hWnd, index)
+            : new IntPtr(GetWindowLong32(hWnd, index));
+
+    private static IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr value) =>
+        IntPtr.Size == 8
+            ? SetWindowLongPtr64(hWnd, index, value)
+            : new IntPtr(SetWindowLong32(hWnd, index, value.ToInt32()));
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr hWnd, uint nCmdShow);
+}
+
+========== C:\Users\utkar.HRUDAYA\Projects\UBAR\ubar Modern\UbarFlyout\MetalPipe.cs ==========
+//IMPORTANT, BEFORE READING, DO NOT DROP ME ON YOUR FOOT OR ON SOLID GROUND, IT WILL HURT YOUR FOOT OR EARS
+
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+
+namespace UbarFlyout;
+
+public sealed record FlyoutCommand(
+    string Action,
+    string FlyoutId,
+    int ScreenX,
+    int ScreenY,
+    int ScreenLeft,
+    int ScreenTop,
+    int ScreenRight,
+    int ScreenBottom
+);
+public sealed class FlyoutPipeServer : IDisposable
+{
+    public event Action<FlyoutCommand>? CommandReceived;
+    private const string PipeName = "UBAR3.FlyoutHost";
+
+    private readonly CancellationTokenSource _cts = new();
+    private Task? _serverTask;
+
+    private static readonly string LogPath =
+        Path.Combine(Path.GetTempPath(), "UbarFlyout.log");
+
+    private static void Log(string message)
+    {
+        try
+        {
+            File.AppendAllText(
+                LogPath,
+                $"[{DateTime.Now:HH:mm:ss.fff}] {message}{Environment.NewLine}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error message {ex}");
+            // Logging must not crash the pipe server.
+        }
+    }
+
+    public void Start()
+    {
+        //Log($"[UbarFlyout] Starting pipe server: {PipeName}");
+
+        _serverTask ??= Task.Run(() => ListenAsync(_cts.Token));
+    }
+
+    private async Task ListenAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                await using var pipe = new NamedPipeServerStream(
+                    PipeName,
+                    PipeDirection.In,
+                    1,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous);
+                
+                //Log("Waiting for my demise");
+                await pipe.WaitForConnectionAsync(cancellationToken);
+                //Log("OH SHIT, DEMISE");
+
+                using var reader = new StreamReader(
+                    pipe, Encoding.UTF8, leaveOpen: true);
+
+                string? line = await reader.ReadLineAsync(cancellationToken);
+                
+                if (string.IsNullOrWhiteSpace(line)){
+                    Log(":|");
+                    continue;
+                }
+
+                //Log($"We want to contact you about your car's extended warranty. If not, would you like to help poor children in this totally not scam charity :|... oh yeah and {line}");
+
+                using var document = JsonDocument.Parse(line);
+                var root = document.RootElement;
+
+                string action = root.TryGetProperty("Action", out var a)
+                    ? a.GetString() ?? "unknown"
+                    : "unknown";
+
+                string flyoutId = root.TryGetProperty("FlyoutId", out var f)
+                    ? f.GetString() ?? string.Empty
+                    : string.Empty;
+
+                int screenX = root.TryGetProperty("ScreenX", out var x)
+                    ? x.GetInt32()
+                    : 0;
+
+                int screenY = root.TryGetProperty("ScreenY", out var y)
+                    ? y.GetInt32()
+                    : 0;
+                int screenLeft = root.TryGetProperty("ScreenLeft", out var left)
+                    ? left.GetInt32()
+                    : screenX;
+
+                int screenTop = root.TryGetProperty("ScreenTop", out var top)
+                    ? top.GetInt32()
+                    : screenY;
+
+                int screenRight = root.TryGetProperty("ScreenRight", out var right)
+                    ? right.GetInt32()
+                    : screenX;
+
+                int screenBottom = root.TryGetProperty("ScreenBottom", out var bottom)
+                    ? bottom.GetInt32()
+                    : screenY;
+
+                var command = new FlyoutCommand(
+                    action,
+                    flyoutId,
+                    screenX,
+                    screenY,
+                    screenLeft,
+                    screenTop,
+                    screenRight,
+                    screenBottom
+                );
+
+                //Log(
+                //    $"Command: {command.Action} | " +
+                //    $"Flyout: {command.FlyoutId} | " +
+                //    $"Position: ({command.ScreenX}, {command.ScreenY}) | " +
+                //    $"Bounds: ({command.ScreenLeft}, {command.ScreenTop}) - " +
+                //    $"({command.ScreenRight}, {command.ScreenBottom})");
+                CommandReceived?.Invoke(command);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                Log($"[UbarFlyout] Pipe error: {ex.Message}");
+                await Task.Delay(250, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}
