@@ -18,7 +18,6 @@ public sealed class BambuModule : IUbarModule
 
     private StackPanel? _host;
     private TextBlock? _text;
-    private IconElement? _icon;
     private readonly ToolTip _tip = new() { MaxWidth = 480 };
     private BambuMqtt? _client;
     private DispatcherQueue? _ui;
@@ -38,9 +37,7 @@ public sealed class BambuModule : IUbarModule
         _ui = DispatcherQueue.GetForCurrentThread();
         _host = ModuleUi.IconText(Glyph, "Printer", "3D printer", out _, out _text);
         ToolTipService.SetToolTip(_host, _tip);
-        _icon = CreateIcon();
-        _host.Children[0] = UiTokens.Bind(new Viewbox { Child = _icon, VerticalAlignment = VerticalAlignment.Center },
-            x => { x.Width = x.Height = UiTokens.Current.TextSize + 2; x.Opacity = UiTokens.Current.IconOpacity; });
+        _host.Children[0] = UiTokens.Bind(CreateIcon(), x => x.Width = x.Height = UiTokens.Current.TextSize + 6); // thin lines: larger than the font icons
         return _host;
     }
 
@@ -70,21 +67,11 @@ public sealed class BambuModule : IUbarModule
     private static Brush Gray => new SolidColorBrush(Microsoft.UI.Colors.Gray);
     private static Brush Primary => (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
 
-    /// <summary>The path in Assets\Printer3D.svg as an icon, so it can be tinted. Falls back to the font glyph if the file is missing or broken.</summary>
-    public IconElement CreateIcon()
+    public IconElement CreateIcon() => new ImageIcon
     {
-        try
-        {
-            string svg = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Printer3D.svg"));
-            string d = System.Text.RegularExpressions.Regex.Match(svg, "<path d=\"([^\"]+)\"").Groups[1].Value;
-            return new PathIcon { Data = (Geometry)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue(typeof(Geometry), d) };
-        }
-        catch (Exception ex)
-        {
-            Logger.Log($"[BambuModule] Printer3D.svg: {ex.Message}");
-            return new FontIcon { Glyph = Glyph, FontFamily = ModuleGlyphFont.For(Glyph) };
-        }
-    }
+        Source = new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Printer3D.svg"))),
+        Width = 20, Height = 20,
+    };
 
     private void Render(BambuStatus st)
     {
@@ -130,10 +117,10 @@ public sealed class BambuModule : IUbarModule
 
     private void Show(string text, string tooltip, Brush color)
     {
-        if (_host == null || _text == null || _icon == null) return;
+        if (_host == null || _text == null) return;
         // Bar: grams left on the spool in use. Tooltip: every loaded slot.
         _text.Text = _filament.FirstOrDefault(f => f.Active)?.GramsLeft is int left ? $"{text} · {left} g" : text;
-        _icon.Foreground = _text.Foreground = color;
+        _text.Foreground = color;
 
         var panel = new StackPanel { Spacing = 4 };
         panel.Children.Add(new TextBlock { Text = tooltip, TextWrapping = TextWrapping.Wrap });

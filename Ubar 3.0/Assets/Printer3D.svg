@@ -1,4 +1,57 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
-  <!-- 3D printer: frame, print head on its rail, layered part, base. One path: BambuModule.cs reads it and tints it like the other icons. -->
-  <path d="M3 18.5V1.5H21V18.5H19.2V7.8H15V9.2L12.8 11.6H11.2L9 9.2V7.8H4.8V18.5ZM4.8 3.3V6.2H9V4.8H15V6.2H19.2V3.3ZM9.2 13.2H14.8V15.2H9.2ZM7.4 16.2H16.6V18.5H7.4ZM1 19.5H23V22.5H1Z" fill-rule="evenodd"/>
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="64" height="64"
+     viewBox="7 8 50 50"
+     fill="none">
+
+  <!-- Printer frame -->
+  <path d="M13 53V11H51V53"
+        stroke="#2EDF86"
+        stroke-width="3"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+
+  <!-- Top rail -->
+  <path d="M13 17H51"
+        stroke="#2EDF86"
+        stroke-width="2.5"
+        stroke-linecap="round"/>
+
+  <!-- Print head rail -->
+  <path d="M21 17V23H43V17"
+        stroke="#2EDF86"
+        stroke-width="2.5"
+        stroke-linejoin="round"/>
+
+  <!-- Extruder -->
+  <rect x="27" y="23" width="10" height="8" rx="2"
+        fill="#2EDF86"/>
+
+  <path d="M32 31V35"
+        stroke="#2EDF86"
+        stroke-width="2.5"
+        stroke-linecap="round"/>
+
+  <!-- Printed object -->
+  <path d="M25 43V39L32 35L39 39V43L32 47L25 43Z"
+        stroke="#2EDF86"
+        stroke-width="2.5"
+        stroke-linejoin="round"/>
+
+  <path d="M32 35V43M25 39L32 43L39 39"
+        stroke="#2EDF86"
+        stroke-width="2"
+        stroke-linejoin="round"/>
+
+  <!-- Build plate -->
+  <path d="M19 49H45"
+        stroke="#2EDF86"
+        stroke-width="2.5"
+        stroke-linecap="round"/>
+
+  <!-- Bottom feet -->
+  <path d="M9 53H55"
+        stroke="#2EDF86"
+        stroke-width="3"
+        stroke-linecap="round"/>
+
 </svg>
