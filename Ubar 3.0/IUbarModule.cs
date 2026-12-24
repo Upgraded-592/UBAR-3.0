@@ -30,6 +30,13 @@ public interface IUbarModule
     /// <summary>Segoe Fluent Icons glyph for this module (e.g. "\uE8B7").</summary>
     string Glyph { get; }
 
+    /// <summary>Icon for menus and settings. Modules with their own artwork override this.</summary>
+    Microsoft.UI.Xaml.Controls.IconElement CreateIcon()
+    {
+        string glyph = string.IsNullOrEmpty(Glyph) ? "\uE700" : Glyph;
+        return new Microsoft.UI.Xaml.Controls.FontIcon { Glyph = glyph, FontFamily = ModuleGlyphFont.For(glyph) };
+    }
+
     /// <summary>Default zone when no saved layout exists.</summary>
     ModuleAlignment DefaultAlignment { get; }
 

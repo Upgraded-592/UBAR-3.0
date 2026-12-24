@@ -18,9 +18,7 @@ public sealed class BambuModule : IUbarModule
 
     private StackPanel? _host;
     private TextBlock? _text;
-    private FontIcon? _icon;
-    private Microsoft.UI.Xaml.Shapes.Path? _spool;
-    private TextBlock? _grams;
+    private IconElement? _icon;
     private readonly ToolTip _tip = new() { MaxWidth = 480 };
     private BambuMqtt? _client;
     private DispatcherQueue? _ui;
@@ -38,18 +36,11 @@ public sealed class BambuModule : IUbarModule
     public FrameworkElement Initialize(ModuleContext ctx)
     {
         _ui = DispatcherQueue.GetForCurrentThread();
-        _host = ModuleUi.IconText(Glyph, "Printer", "3D printer", out _icon, out _text);
+        _host = ModuleUi.IconText(Glyph, "Printer", "3D printer", out _, out _text);
         ToolTipService.SetToolTip(_host, _tip);
-        _spool = UiTokens.Bind(new Microsoft.UI.Xaml.Shapes.Path
-        {
-            Data = LoadSpoolIcon(),
-            Stretch = Stretch.Uniform,
-            VerticalAlignment = VerticalAlignment.Center,
-            Visibility = Visibility.Collapsed,
-        }, x => { x.Width = x.Height = UiTokens.Current.TextSize + 1; x.Opacity = UiTokens.Current.IconOpacity; });
-        _grams = UiTokens.Text(new TextBlock { VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed });
-        _host.Children.Add(_spool);
-        _host.Children.Add(_grams);
+        _icon = CreateIcon();
+        _host.Children[0] = UiTokens.Bind(new Viewbox { Child = _icon, VerticalAlignment = VerticalAlignment.Center },
+            x => { x.Width = x.Height = UiTokens.Current.TextSize + 2; x.Opacity = UiTokens.Current.IconOpacity; });
         return _host;
     }
 
@@ -79,16 +70,20 @@ public sealed class BambuModule : IUbarModule
     private static Brush Gray => new SolidColorBrush(Microsoft.UI.Colors.Gray);
     private static Brush Primary => (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
 
-    /// <summary>The path in Assets\Filament.svg as a shape, so it can be tinted. Null (no icon) if the file is missing or broken.</summary>
-    private static Geometry? LoadSpoolIcon()
+    /// <summary>The path in Assets\Printer3D.svg as an icon, so it can be tinted. Falls back to the font glyph if the file is missing or broken.</summary>
+    public IconElement CreateIcon()
     {
         try
         {
-            string svg = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Filament.svg"));
+            string svg = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Printer3D.svg"));
             string d = System.Text.RegularExpressions.Regex.Match(svg, "<path d=\"([^\"]+)\"").Groups[1].Value;
-            return (Geometry)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue(typeof(Geometry), d);
+            return new PathIcon { Data = (Geometry)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue(typeof(Geometry), d) };
         }
-        catch (Exception ex) { Logger.Log($"[BambuModule] Filament.svg: {ex.Message}"); return null; }
+        catch (Exception ex)
+        {
+            Logger.Log($"[BambuModule] Printer3D.svg: {ex.Message}");
+            return new FontIcon { Glyph = Glyph, FontFamily = ModuleGlyphFont.For(Glyph) };
+        }
     }
 
     private void Render(BambuStatus st)
@@ -136,14 +131,9 @@ public sealed class BambuModule : IUbarModule
     private void Show(string text, string tooltip, Brush color)
     {
         if (_host == null || _text == null || _icon == null) return;
-        _text.Text = text;
-        _icon.Foreground = _text.Foreground = color;
-
         // Bar: grams left on the spool in use. Tooltip: every loaded slot.
-        int? left = _filament.FirstOrDefault(f => f.Active)?.GramsLeft;
-        _grams!.Text = $"{left} g";
-        _spool!.Fill = _grams.Foreground = Primary;
-        _spool.Visibility = _grams.Visibility = left == null ? Visibility.Collapsed : Visibility.Visible;
+        _text.Text = _filament.FirstOrDefault(f => f.Active)?.GramsLeft is int left ? $"{text} · {left} g" : text;
+        _icon.Foreground = _text.Foreground = color;
 
         var panel = new StackPanel { Spacing = 4 };
         panel.Children.Add(new TextBlock { Text = tooltip, TextWrapping = TextWrapping.Wrap });

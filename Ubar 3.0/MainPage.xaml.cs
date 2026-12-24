@@ -279,7 +279,7 @@ public sealed partial class MainPage : Page
             {
                 Text = slot.Module.DisplayName,
                 IsChecked = slot.IsVisible,
-                Icon = new FontIcon { Glyph = slot.Module.Glyph, FontFamily = ModuleGlyphFont.For(slot.Module.Glyph) },
+                Icon = slot.Module.CreateIcon(),
             };
             item.Click += (_, _) =>
             {
