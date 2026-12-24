@@ -5,52 +5,52 @@
 
   <!-- Printer frame -->
   <path d="M13 53V11H51V53"
-        stroke="#2EDF86"
+        stroke="currentColor"
         stroke-width="3"
         stroke-linecap="round"
         stroke-linejoin="round"/>
 
   <!-- Top rail -->
   <path d="M13 17H51"
-        stroke="#2EDF86"
+        stroke="currentColor"
         stroke-width="2.5"
         stroke-linecap="round"/>
 
   <!-- Print head rail -->
   <path d="M21 17V23H43V17"
-        stroke="#2EDF86"
+        stroke="currentColor"
         stroke-width="2.5"
         stroke-linejoin="round"/>
 
   <!-- Extruder -->
   <rect x="27" y="23" width="10" height="8" rx="2"
-        fill="#2EDF86"/>
+        fill="currentColor"/>
 
   <path d="M32 31V35"
-        stroke="#2EDF86"
+        stroke="currentColor"
         stroke-width="2.5"
         stroke-linecap="round"/>
 
   <!-- Printed object -->
   <path d="M25 43V39L32 35L39 39V43L32 47L25 43Z"
-        stroke="#2EDF86"
+        stroke="currentColor"
         stroke-width="2.5"
         stroke-linejoin="round"/>
 
   <path d="M32 35V43M25 39L32 43L39 39"
-        stroke="#2EDF86"
+        stroke="currentColor"
         stroke-width="2"
         stroke-linejoin="round"/>
 
   <!-- Build plate -->
   <path d="M19 49H45"
-        stroke="#2EDF86"
+        stroke="currentColor"
         stroke-width="2.5"
         stroke-linecap="round"/>
 
   <!-- Bottom feet -->
   <path d="M9 53H55"
-        stroke="#2EDF86"
+        stroke="currentColor"
         stroke-width="3"
         stroke-linecap="round"/>
 

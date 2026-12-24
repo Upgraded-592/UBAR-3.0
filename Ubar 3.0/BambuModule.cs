@@ -18,6 +18,10 @@ public sealed class BambuModule : IUbarModule
 
     private StackPanel? _host;
     private TextBlock? _text;
+    private ImageIcon? _icon;
+    private Windows.UI.Color? _iconColor;
+    private readonly BambuAlert _alert = new();
+    private BambuStatus? _last;
     private readonly ToolTip _tip = new() { MaxWidth = 480 };
     private BambuMqtt? _client;
     private DispatcherQueue? _ui;
@@ -37,7 +41,15 @@ public sealed class BambuModule : IUbarModule
         _ui = DispatcherQueue.GetForCurrentThread();
         _host = ModuleUi.IconText(Glyph, "Printer", "3D printer", out _, out _text);
         ToolTipService.SetToolTip(_host, _tip);
-        _host.Children[0] = UiTokens.Bind(CreateIcon(), x => x.Width = x.Height = UiTokens.Current.TextSize + 6); // thin lines: larger than the font icons
+        _icon = new ImageIcon();
+        _host.Children[0] = UiTokens.Bind(_icon, x => x.Width = x.Height = UiTokens.Current.TextSize + 6); // thin lines: larger than the font icons
+        _host.Tapped += (_, e) =>
+        {
+            if (_last == null || !BambuAlert.IsAlert(_alert.Apply(_last))) return;
+            _alert.Clear(_last);
+            Render(_last);
+            e.Handled = true;
+        };
         return _host;
     }
 
@@ -67,20 +79,39 @@ public sealed class BambuModule : IUbarModule
     private static Brush Gray => new SolidColorBrush(Microsoft.UI.Colors.Gray);
     private static Brush Primary => (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
 
-    public IconElement CreateIcon() => new ImageIcon
+    public IconElement CreateIcon()
     {
-        Source = new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Printer3D.svg"))),
-        Width = 20, Height = 20,
-    };
+        var icon = new ImageIcon { Width = 20, Height = 20 };
+        Paint(icon, ((SolidColorBrush)Primary).Color);
+        return icon;
+    }
+
+    /// <summary>Draws Assets\Printer3D.svg in one colour: Windows does not tint SVGs, so its currentColor is filled in here.</summary>
+    private static async void Paint(ImageIcon icon, Windows.UI.Color c)
+    {
+        try
+        {
+            string svg = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Printer3D.svg"))
+                .Replace("currentColor", $"#{c.R:X2}{c.G:X2}{c.B:X2}");
+            var source = new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource();
+            icon.Source = source;
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(svg));
+            await source.SetSourceAsync(stream.AsRandomAccessStream());
+        }
+        catch (Exception ex) { Logger.Log($"[BambuModule] Printer3D.svg: {ex.Message}"); }
+    }
 
     private void Render(BambuStatus st)
     {
         if (_client == null) return; // disabled while the update was queued
+        _last = st;
+        string raw = st.State;
+        st = _alert.Apply(st);
         _filament = st.Filament ?? [];
 
         string temps = $"Nozzle {st.Nozzle:F0}°C  Bed {st.Bed:F0}°C";
         string job = string.IsNullOrEmpty(st.Job) ? "" : $"\n{st.Job}";
-        string err = st.Error != null ? $"\nPrinter reports {st.Error}" : "";
+        string err = st.Error != null ? $"\nPrinter reports {st.Error} (click to clear)" : "";
 
         switch (st.State)
         {
@@ -99,10 +130,10 @@ public sealed class BambuModule : IUbarModule
                 Show($"Paused {st.Percent}%", $"Paused at {st.Percent}%{job}\n{temps}{err}", new SolidColorBrush(Microsoft.UI.Colors.Orange));
                 break;
             case "FINISH":
-                Show("Done", $"Print finished{job}\n{temps}", new SolidColorBrush(Microsoft.UI.Colors.LimeGreen));
+                Show("Done", $"Print finished (click to clear){job}\n{temps}", new SolidColorBrush(Microsoft.UI.Colors.LimeGreen));
                 break;
             case "FAILED":
-                Show("Failed", $"Print failed{job}{err}\n{temps}", new SolidColorBrush(Microsoft.UI.Colors.IndianRed));
+                Show("Failed", $"Print failed (click to clear){job}{err}\n{temps}", new SolidColorBrush(Microsoft.UI.Colors.IndianRed));
                 break;
             default:
                 Show("Idle", $"Idle\n{temps}", Primary);
@@ -110,9 +141,9 @@ public sealed class BambuModule : IUbarModule
         }
 
         // Alert once on the transition into a finished state (not on the first report after connecting).
-        if (_lastState is "RUNNING" or "PAUSE" && st.State is "FINISH" or "FAILED")
-            MessageBeep(st.State == "FAILED" ? 0x10u /* MB_ICONHAND */ : 0x40u /* MB_ICONINFORMATION */);
-        _lastState = st.State;
+        if (_lastState is "RUNNING" or "PAUSE" && raw is "FINISH" or "FAILED")
+            MessageBeep(raw == "FAILED" ? 0x10u /* MB_ICONHAND */ : 0x40u /* MB_ICONINFORMATION */);
+        _lastState = raw;
     }
 
     private void Show(string text, string tooltip, Brush color)
@@ -121,6 +152,8 @@ public sealed class BambuModule : IUbarModule
         // Bar: grams left on the spool in use. Tooltip: every loaded slot.
         _text.Text = _filament.FirstOrDefault(f => f.Active)?.GramsLeft is int left ? $"{text} · {left} g" : text;
         _text.Foreground = color;
+        var c = ((SolidColorBrush)color).Color;
+        if (_iconColor != c) { _iconColor = c; Paint(_icon!, c); }
 
         var panel = new StackPanel { Spacing = 4 };
         panel.Children.Add(new TextBlock { Text = tooltip, TextWrapping = TextWrapping.Wrap });
