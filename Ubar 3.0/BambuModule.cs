@@ -22,7 +22,7 @@ public sealed class BambuModule : IUbarModule
     private Windows.UI.Color? _iconColor;
     private readonly BambuAlert _alert = new();
     private BambuStatus? _last;
-    private readonly ToolTip _tip = new() { MaxWidth = 480 };
+    private readonly StackPanel _slots = new() { Spacing = 8, MinWidth = 240 }; // click panel: every loaded AMS slot
     private BambuMqtt? _client;
     private DispatcherQueue? _ui;
     private string? _lastState;
@@ -40,15 +40,23 @@ public sealed class BambuModule : IUbarModule
     {
         _ui = DispatcherQueue.GetForCurrentThread();
         _host = ModuleUi.IconText(Glyph, "Printer", "3D printer", out _, out _text);
-        ToolTipService.SetToolTip(_host, _tip);
+        var flyout = new Flyout
+        {
+            Content = _slots,
+            Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom,
+            ShouldConstrainToRootBounds = false, // the bar window is one row tall; draw the panel in its own window
+        };
         _icon = new ImageIcon();
         _host.Children[0] = UiTokens.Bind(_icon, x => x.Width = x.Height = UiTokens.Current.TextSize + 6); // thin lines: larger than the font icons
         _host.Tapped += (_, e) =>
         {
-            if (_last == null || !BambuAlert.IsAlert(_alert.Apply(_last))) return;
-            _alert.Clear(_last);
-            Render(_last);
             e.Handled = true;
+            if (_last != null && BambuAlert.IsAlert(_alert.Apply(_last)))
+            {
+                _alert.Clear(_last);
+                Render(_last);
+            }
+            if (flyout.IsOpen) flyout.Hide(); else flyout.ShowAt(_host);
         };
         return _host;
     }
@@ -149,16 +157,17 @@ public sealed class BambuModule : IUbarModule
     private void Show(string text, string tooltip, Brush color)
     {
         if (_host == null || _text == null) return;
-        // Bar: grams left on the spool in use. Tooltip: every loaded slot.
+        // Bar: grams left on the spool in use. Click panel: every loaded slot.
         _text.Text = _filament.FirstOrDefault(f => f.Active)?.GramsLeft is int left ? $"{text} · {left} g" : text;
         _text.Foreground = color;
         var c = ((SolidColorBrush)color).Color;
         if (_iconColor != c) { _iconColor = c; Paint(_icon!, c); }
 
-        var panel = new StackPanel { Spacing = 4 };
-        panel.Children.Add(new TextBlock { Text = tooltip, TextWrapping = TextWrapping.Wrap });
-        foreach (var f in _filament) panel.Children.Add(FilamentRow(f));
-        _tip.Content = panel;
+        ToolTipService.SetToolTip(_host, tooltip);
+        _slots.Children.Clear();
+        _slots.Children.Add(new TextBlock { Text = "Filament", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+        foreach (var f in _filament) _slots.Children.Add(FilamentRow(f));
+        if (_filament.Length == 0) _slots.Children.Add(new TextBlock { Text = "No AMS filament reported" });
     }
 
     private static StackPanel FilamentRow(FilamentSlot f)
@@ -166,7 +175,7 @@ public sealed class BambuModule : IUbarModule
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         row.Children.Add(new Border
         {
-            Width = 12, Height = 12, CornerRadius = new CornerRadius(6), VerticalAlignment = VerticalAlignment.Center,
+            Width = 18, Height = 18, CornerRadius = new CornerRadius(9), VerticalAlignment = VerticalAlignment.Center,
             BorderThickness = new Thickness(1), BorderBrush = Gray, // keeps black and white spools visible
             Background = uint.TryParse(f.Color, System.Globalization.NumberStyles.HexNumber, null, out uint c) // RRGGBBAA
                 ? new SolidColorBrush(Windows.UI.Color.FromArgb((byte)c, (byte)(c >> 24), (byte)(c >> 16), (byte)(c >> 8))) : null,
