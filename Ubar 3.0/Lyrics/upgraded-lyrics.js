@@ -1,9 +1,15 @@
 // NAME: Upgraded Lyrics
-// AUTHOR: Upgraded Lyrics
-// DESCRIPTION: Spicy Lyrics-style synced lyrics extension for Spicetify using SPICY_LYRICS_API_KEY.
+// AUTHOR: Upgraded 592
+// DESCRIPTION: Full-screen synced lyrics from many sources, with optional AI word sync.
 
 (async function UpgradedLyrics() {
+  // A Marketplace install next to a copied file would otherwise run everything twice.
+  if (window.__upgradedLyricsLoaded) return;
+  window.__upgradedLyricsLoaded = true;
+
   // Wait for Spicetify APIs to be ready
+  let nudgeAt = 0;
+  let nudges = 0;
   while (
     !window.Spicetify ||
     !Spicetify.Player ||
@@ -12,6 +18,20 @@
     !Spicetify.showNotification
   ) {
     await new Promise((resolve) => setTimeout(resolve, 150));
+    // When Spotify loads minimized or covered, its last script can arrive before Spicetify starts to wait
+    // for one more, and Spicetify never finishes. An empty script releases it.
+    if (document.readyState !== "complete") continue;
+    nudgeAt ||= Date.now() + 5000;
+    if (Date.now() < nudgeAt) continue;
+    nudgeAt = Date.now() + 5000;
+    (window.rspackChunk || window.rspackChunkclient_web || window.webpackChunkclient_web)?.push([[Symbol()], {}]);
+    // Still nothing: Spicetify crashed while loading hidden. A reload in view fixes that. Never reload a reloaded
+    // page, or this could loop; Spotify empties sessionStorage, so a mark there would not last.
+    if (++nudges > 1 && document.visibilityState === "visible" && window.Spicetify
+      && performance.getEntriesByType("navigation")[0]?.type === "navigate") {
+      location.reload();
+      return;
+    }
   }
 
   // ============================================================================
@@ -146,7 +166,10 @@
     next: ctrlSvg("M11.2 2.5H13v11h-1.8zM2.5 2.8v10.4a.6.6 0 0 0 .92.5L10.4 8.5a.6.6 0 0 0 0-1L3.42 2.3a.6.6 0 0 0-.92.5z"),
     play: ctrlSvg("M4.5 2.6v10.8a.7.7 0 0 0 1.06.6l8.7-5.4a.7.7 0 0 0 0-1.2L5.56 2a.7.7 0 0 0-1.06.6z"),
     pause: ctrlSvg("M4 2.5a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 .5.5v11a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1-.5-.5zM9 2.5a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 .5.5v11a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1-.5-.5z"),
+    add: ctrlSvg("M7.25 2.5h1.5v4.75h4.75v1.5H8.75v4.75h-1.5V8.75H2.5v-1.5h4.75z"),
+    added: ctrlSvg("M13.3 3.6l1.1 1.1-8 8L1.6 7.9l1.1-1.1 3.7 3.7z"),
   };
+  const spotifyIcon = (name) => ctrlSvg("").replace(/<path[^>]*>/, () => Spicetify.SVGIcons?.[name] || "");
 
   // Wipe position for fill f in [0,1] on the 300% soft-edge gradient: the soft band
   // (width = "Wipe edge softness") travels from just left of the text (fully dim) to just
@@ -206,6 +229,7 @@
         peakAt: (s.start + (s.loudness_max_time || 0)) * 1000,
         lStart: s.loudness_start,
         lMax: s.loudness_max,
+        notes: s.pitches, // how strongly each of the 12 notes sounds, 0..1
       }));
       // Normalise between the 10th-percentile and the loudest peak so quiet tracks still pulse.
       const peaks = segs.map((s) => s.lMax).sort((a, b) => a - b);
@@ -220,6 +244,16 @@
     }
   }
 
+  // Index of the last item that has started at ms (0 before the first).
+  function lastStarted(items, ms) {
+    let lo = 0, hi = items.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (items[mid].start <= ms) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  }
+
   // 0..1 loudness at ms: rises to each segment's peak, then decays toward the next segment's start.
   function loudnessAt(ms) {
     // UBAR: live loudness of the system output (Spotify's per-track analysis is not available there).
@@ -227,11 +261,7 @@
     const env = audioEnvelope;
     if (!env) return null;
     const { segs } = env;
-    let lo = 0, hi = segs.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (segs[mid].start <= ms) lo = mid; else hi = mid - 1;
-    }
+    const lo = lastStarted(segs, ms);
     const s = segs[lo];
     const next = segs[lo + 1];
     let db;
@@ -244,6 +274,34 @@
     }
     const n = (db - env.floor) / Math.max(1, env.ceil - env.floor);
     return Math.min(1, Math.max(0, n));
+  }
+
+  // What Electro's wave follows. Spotify has no analysis for some songs: then it is the singing,
+  // one hit for each word (or line).
+  let sung = { lyrics: null, hits: [] };
+  function musicSource() {
+    if (audioEnvelope?.uri === currentTrackUri) {
+      // songOffsetMs corrects the lyrics, not the music.
+      return { level: (ms) => loudnessAt(ms - songOffsetMs), notes: (ms) => audioEnvelope.segs[lastStarted(audioEnvelope.segs, ms - songOffsetMs)].notes };
+    }
+    if (sung.lyrics !== currentLyrics) {
+      const starts = currentLyrics?.type === "static" ? [] : (currentLyrics?.lines || []).flatMap((line) => {
+        const words = allWords(line);
+        return (words.length ? words : [line]).map((part) => ({ start: part.startTimeMs }));
+      });
+      sung = { lyrics: currentLyrics, hits: starts.filter((hit) => hit.start >= 0).sort((a, b) => a.start - b.start) };
+    }
+    const { hits } = sung;
+    return {
+      level: (ms) => {
+        const since = hits.length ? ms - hits[lastStarted(hits, ms)].start : -1;
+        return since < 0 ? 0 : 0.85 * Math.min(1, since / 50) * Math.exp(-since / 700);
+      },
+      notes: (ms) => {
+        const word = lastStarted(hits, ms);
+        return Array.from({ length: 12 }, (_, note) => Math.abs(Math.sin(word * 7.3 + note * 2.1)));
+      },
+    };
   }
 
   function updateGapRows(progressMs) {
@@ -361,6 +419,20 @@
     // corrupt store: start from defaults
   }
 
+  // A theme is a set of setting defaults (anything the user changed still wins) plus the styles under
+  // [data-ul-theme]. "song" is filled from each cover by tintFromCover.
+  const THEMES = {
+    classic: {},
+    song: {},
+    glass: { glowColor: "#8fd0ff", activeHaloColor: "#8fd0ff", bgColor: "#10141c", bgBlur: 30, bgBright: 0.72, bgSat: 1.5, vigEdge: 0.3, vigWash: 0.8 },
+    electro: { glowColor: "#a8ec1c", activeHaloColor: "#2b82ff", activeHaloA: 0.45, sungColor: "#fbfff0", dotColor: "#dcf7a0", bgColor: "#03101f", vigEdge: 0.35, vigWash: 0.9,
+      upcomingOpacity: 0.55, fontFamily: "Bahnschrift, 'DIN Alternate', sans-serif", letterSpacing: 0 },
+    hydro: { glowColor: "#2f9dff", activeHaloColor: "#2f9dff", activeHaloA: 0.3, sungColor: "#f2faff", dotColor: "#c4e8ff", bgColor: "#03121f", bgGray: 0.9, bgBright: 0.28 },
+    pyro: { glowColor: "#ff6a1f", activeHaloColor: "#ff6a1f", activeHaloA: 0.3, sungColor: "#fff7ee", dotColor: "#ffd2a8", bgColor: "#140504", bgGray: 0.9, bgBright: 0.28 },
+    vortex: { glowColor: "#22cfae", activeHaloColor: "#22cfae", activeHaloA: 0.3, sungColor: "#f0fffb", dotColor: "#b9f7e8", bgColor: "#03110f", bgGray: 0.9, bgBright: 0.24, vigEdge: 0.25, vigWash: 0.6, upcomingOpacity: 0.55 },
+    earth: { glowColor: "#c98a2b", activeHaloColor: "#c98a2b", activeHaloA: 0.3, sungColor: "#fffaf0", dotColor: "#f0d9a6", bgColor: "#0f0d07", bgGray: 0.9, bgBright: 0.3 },
+  };
+
   const SETTINGS_TREE = (() => {
     const range = (id, label, def, min, max, step, o = {}) => ({ id, type: "range", label, default: def, min, max, step, ...o });
     const toggle = (id, label, def, o = {}) => ({ id, type: "toggle", label, default: def, ...o });
@@ -381,6 +453,22 @@
     return section("Settings", "", [
       section("Quick settings", "Timing, beat, source and the other settings you change most.", [], { custom: "quick" }),
       section("Appearance", "How lyrics, background and panels look.", [
+        select("theme", "Theme", "classic", [
+          ["classic", "Classic", "linear-gradient(145deg, #2b2e36, #1ed760)"],
+          ["song", "Song colours", "conic-gradient(from 45deg, #ff5f8f, #ffb84d, #5fd38a, #4da3ff, #b06bff, #ff5f8f)"],
+          ["glass", "Glass", "linear-gradient(135deg, #ffffffcc, #8fd0ff55 45%, #ffffff33 55%, #c9b6ff99)"],
+          ["electro", "Electro", "linear-gradient(100deg, #0061e0 35%, #a8ec1c 75%)"],
+          ["hydro", "Hydro", "linear-gradient(145deg, #b5e6ff, #1f8fff 45%, #042a52)"],
+          ["pyro", "Pyro", "linear-gradient(145deg, #ffd36b, #ff5a1f 45%, #4a0b05)"],
+          ["vortex", "Vortex", "conic-gradient(from 200deg, #04211d, #22cfae, #04211d 45%, #7ff5dc, #04211d)"],
+          ["earth", "Earth", "linear-gradient(180deg, #e0b260 35%, #6d7a35 36% 62%, #3a2a16 63%)"],
+        ], {
+          desc: "Colours and background. Settings you changed yourself stay as they are.",
+          onChange: () => {
+            applyAllSettings();
+            tintFromCover(getTrackInfo());
+          },
+        }),
         section("Lyrics", "Text and line styling.", [
           section("Text", "Font and spacing of every lyric line.", [
             range("fontSize", "Font size", 0, 0, 80, 1, {
@@ -392,6 +480,7 @@
               ["'Inter', system-ui, sans-serif", "Inter"],
               ["'Segoe UI Variable Display', 'Segoe UI', sans-serif", "Segoe UI"],
               ["system-ui, sans-serif", "System"],
+              ["Bahnschrift, 'DIN Alternate', sans-serif", "Bahnschrift"],
               ["Georgia, 'Times New Roman', serif", "Serif"],
               ["'Cascadia Code', Consolas, monospace", "Monospace"],
               ["'Comic Sans MS', 'Comic Neue', cursive", "Comic"],
@@ -681,9 +770,14 @@
         ]),
       ]),
       section("Lyrics sources", "Where lyrics come from.", [
+        section("AI sync", "Word timing made by AI, for songs that have none.", [
+          toggle("aiSync", "AI sync", false, { desc: "Only for songs where no source has word timing. Asks lrc.red to time the words." }),
+        ]),
         section("Providers", "Turned-off sources are skipped. Better sync always wins.", [
           toggle("src_unison", "Unison (community)", true, { effect: "reload" }),
           toggle("src_spicy", "Spicy Lyrics", true, { effect: "reload" }),
+          toggle("src_lrcred", "lrc.red (Apple Music catalogue)", true, { effect: "reload", desc: "Matches the exact recording, so remixes and live versions don't get mixed up." }),
+          toggle("src_apple", "Apple Music", true, { effect: "reload", desc: "Through the community LyricsPlus server. No Apple account needed." }),
           toggle("src_qq", "QQ Music (word sync)", true, { effect: "reload" }),
           toggle("src_kugou", "KuGou (word sync)", true, { effect: "reload" }),
           toggle("src_kuwo", "Kuwo", true, { effect: "reload" }),
@@ -806,11 +900,15 @@
     else settingsValues[id] = sanitizeSetting(def, settingsValues[id]);
   }
 
+  // What a setting is when the user hasn't changed it: the theme's value, or else the built-in one.
+  const themeNow = () => THEMES[settingsValues.theme] || {};
+  const defaultOf = (def) => themeNow()[def.id] ?? def.default;
+
   // Current value of a setting (its default when unset).
   function S(id) {
     const def = SETTING_DEFS[id];
     if (def.get) return def.get();
-    return id in settingsValues ? settingsValues[id] : def.default;
+    return id in settingsValues ? settingsValues[id] : defaultOf(def);
   }
 
   function applySetting(def) {
@@ -826,13 +924,77 @@
   }
 
   function applyAllSettings() {
+    for (const el of [overlayEl, modalEl]) if (el) el.dataset.ulTheme = S("theme");
+    if (overlayEl) drawThemeFx();
     Object.values(SETTING_DEFS).forEach(applySetting);
     placePanelActions();
   }
 
+  // "Song colours" theme: takes the cover's strongest colour, and a second one far enough from it.
+  async function tintFromCover(track) {
+    if (S("theme") !== "song" || !track?.cover) return;
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.src = track.cover.replace("spotify:image:", "https://i.scdn.co/image/");
+    const ctx = Object.assign(document.createElement("canvas"), { width: 24, height: 24 }).getContext("2d");
+    try {
+      await img.decode();
+      ctx.drawImage(img, 0, 0, 24, 24);
+      THEMES.song = songTheme(ctx.getImageData(0, 0, 24, 24).data, (hsl) => {
+        ctx.fillStyle = hsl;
+        return ctx.fillStyle; // as #rrggbb
+      });
+    } catch (err) {
+      console.warn("[Upgraded Lyrics] Couldn't read the cover's colours:", err);
+      THEMES.song = {};
+    }
+    if (S("theme") !== "song" || getTrackInfo()?.uri !== track.uri) return;
+    for (const el of [overlayEl, modalEl]) {
+      el.style.setProperty("--ul-song-1", THEMES.song.glowColor || "");
+      el.style.setProperty("--ul-song-2", THEMES.song.second || "");
+    }
+    applyAllSettings();
+  }
+
+  function songTheme(pixels, toHex) {
+    const hues = Array.from({ length: 12 }, () => ({ weight: 0, hue: 0, sat: 0 })); // 30 degrees each
+    for (let i = 0; i < pixels.length; i += 4) {
+      const [r, g, b] = [pixels[i] / 255, pixels[i + 1] / 255, pixels[i + 2] / 255];
+      const max = Math.max(r, g, b);
+      const chroma = max - Math.min(r, g, b);
+      if (chroma < 0.08) continue; // grey
+      const hue = 60 * (max === r ? ((g - b) / chroma + 6) % 6 : max === g ? (b - r) / chroma + 2 : (r - g) / chroma + 4);
+      const bin = hues[Math.floor(hue / 30) % 12];
+      bin.weight += chroma;
+      bin.hue += hue * chroma;
+      bin.sat += chroma * chroma;
+    }
+    const apart = (a, b) => Math.min((a - b + 12) % 12, (b - a + 12) % 12);
+    const order = hues.map((_, i) => i).sort((a, b) => hues[b].weight - hues[a].weight);
+    const first = hues[order[0]];
+    if (first.weight < 3) { // a black and white cover
+      return { glowColor: "#c9d1db", second: "#7d8896", activeHaloColor: "#c9d1db", bgColor: "#0c0d10" };
+    }
+    const second = hues[order.find((i) => apart(i, order[0]) > 1 && hues[i].weight > first.weight * 0.08)];
+    const hue = Math.round(first.hue / first.weight);
+    const hue2 = second ? Math.round(second.hue / second.weight) : (hue + 40) % 360;
+    const sat = Math.round(Math.min(95, 60 + (first.sat / first.weight) * 45));
+    return {
+      glowColor: toHex(`hsl(${hue}, ${sat}%, 66%)`),
+      second: toHex(`hsl(${hue2}, ${sat}%, 58%)`),
+      activeHaloColor: toHex(`hsl(${hue}, ${sat}%, 66%)`),
+      activeHaloA: 0.3,
+      sungColor: toHex(`hsl(${hue}, 100%, 97%)`),
+      dotColor: toHex(`hsl(${hue}, 90%, 86%)`),
+      bgColor: toHex(`hsl(${hue}, 45%, 6%)`),
+      bgSat: 2.1,
+      bgBright: 0.55,
+    };
+  }
+
   // Settings and Refresh live in the track panel; with the panel hidden they go to the top bar.
   function placePanelActions() {
-    const actions = overlayEl?.querySelector(".ul-panel-actions");
+    const actions = overlayEl?.querySelector("#ul-open-settings")?.parentElement; // "Edit song" has rows of the same class
     if (!actions) return;
     if (S("showPanel")) overlayEl.querySelector(".ul-track-panel").appendChild(actions);
     else overlayEl.querySelector(".ul-actions").prepend(actions);
@@ -866,7 +1028,7 @@
     if (def.set) {
       def.set(v);
     } else {
-      if (v === def.default) delete settingsValues[id];
+      if (v === defaultOf(def)) delete settingsValues[id];
       else settingsValues[id] = v;
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settingsValues));
     }
@@ -876,13 +1038,14 @@
   }
 
   function resetSettings(node) {
-    leavesOf(node).filter((d) => !d.keepOnReset).forEach((d) => setSetting(d.id, d.default));
+    leavesOf(node).filter((d) => !d.keepOnReset).forEach((d) => setSetting(d.id, defaultOf(d)));
   }
 
   function exportSettingsJson() {
     const out = {};
     Object.values(SETTING_DEFS).forEach((d) => {
-      if (!d.noExport) out[d.id] = S(d.id);
+      // A theme's own values come with the theme.
+      if (!d.noExport && (d.id in settingsValues || !(d.id in themeNow()))) out[d.id] = S(d.id);
     });
     return JSON.stringify({ app: "upgraded-lyrics", version: 1, settings: out }, null, 2);
   }
@@ -921,6 +1084,75 @@
     return el;
   }
 
+  // The app's own dropdown: a browser select list can't be styled. Returns the menu, to place in the page near its button.
+  // getItems gives [{ value, label, cover }] (cover: a CSS background), or a promise of it; getCurrent (optional) gives the value to tick.
+  function buildMenu(button, getItems, onPick, getCurrent) {
+    const menu = Object.assign(settingsEl("div", "ul-menu"), { popover: "auto", tabIndex: -1 });
+    menu.setAttribute("role", "menu");
+    button.setAttribute("aria-haspopup", "menu");
+    button.popoverTargetElement = menu; // opens and closes it
+    const wheelAway = (e) => menu.contains(e.target) || menu.hidePopover();
+    menu.addEventListener("beforetoggle", (e) => {
+      if (e.newState === "open") menu.style.visibility = "hidden"; // until it is filled and placed
+    });
+    menu.addEventListener("toggle", async (e) => {
+      if (e.newState !== "open") return window.removeEventListener("wheel", wheelAway);
+      window.addEventListener("wheel", wheelAway, { passive: true });
+      const items = await getItems();
+      menu.replaceChildren(...items.map((item) => {
+        const row = settingsEl("button", "ul-menu-item");
+        if (item.cover !== undefined) row.appendChild(settingsEl("span", "ul-menu-cover")).style.backgroundImage = item.cover;
+        row.appendChild(settingsEl("span", "ul-menu-label", item.label));
+        row.setAttribute("role", getCurrent ? "menuitemradio" : "menuitem");
+        if (getCurrent) row.setAttribute("aria-checked", item.value === getCurrent());
+        row.addEventListener("click", () => {
+          menu.hidePopover();
+          onPick(item);
+        });
+        return row;
+      }));
+      if (!items.length) menu.appendChild(settingsEl("div", "ul-menu-empty", "Nothing to choose from yet."));
+
+      const b = button.getBoundingClientRect();
+      const below = innerHeight - b.bottom - 16;
+      const above = b.top - 16;
+      menu.style.minWidth = `${b.width}px`;
+      menu.style.maxHeight = `${Math.min(420, Math.max(below, above))}px`;
+      menu.style.top = `${menu.offsetHeight <= below ? b.bottom + 8 : b.top - 8 - menu.offsetHeight}px`;
+      menu.style.left = `${Math.max(8, Math.min(b.left, innerWidth - menu.offsetWidth - 8))}px`;
+      menu.style.visibility = "";
+      (menu.querySelector('[aria-checked="true"]') || menu.firstElementChild).focus();
+      if (!menu.contains(document.activeElement)) menu.focus();
+    });
+    menu.addEventListener("keydown", (e) => {
+      e.stopPropagation(); // Escape closes only the menu, and arrows don't seek the song
+      const rows = [...menu.querySelectorAll(".ul-menu-item")];
+      const at = rows.indexOf(document.activeElement);
+      const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: rows.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      rows.at(to % rows.length)?.focus();
+    });
+    return menu;
+  }
+
+  // A settings dropdown: el goes in the row, show() displays a value.
+  function buildSelect(label, options, onPick) {
+    const button = settingsEl("button", "ul-set-select");
+    const text = button.appendChild(settingsEl("span", "ul-menu-label"));
+    let current;
+    const show = (value) => {
+      current = value;
+      text.textContent = options.find((o) => o.value === value)?.label ?? value;
+      button.setAttribute("aria-label", `${label}: ${text.textContent}`);
+    };
+    const menu = buildMenu(button, () => options, ({ value }) => {
+      show(value);
+      onPick(value);
+    }, () => current);
+    return { el: [button, menu], show };
+  }
+
   function buildSettingControl(def, crumb) {
     const row = settingsEl("div", "ul-set-row");
     const label = settingsEl("div", "ul-set-label", def.label);
@@ -956,15 +1188,12 @@
         out.textContent = def.fmt ? def.fmt(cur) : String(cur);
       };
     } else if (def.type === "select") {
-      const sel = settingsEl("select", "ul-set-select");
-      sel.setAttribute("aria-label", def.label);
-      def.options.forEach(([val, lab]) => sel.appendChild(new Option(lab, val)));
-      sel.addEventListener("change", () => {
-        setSetting(def.id, sel.value);
+      const sel = buildSelect(def.label, def.options.map(([value, label, cover]) => ({ value: String(value), label, cover })), (value) => {
+        setSetting(def.id, value);
         refresh();
       });
-      ctl.appendChild(sel);
-      refreshControl = () => (sel.value = String(S(def.id)));
+      ctl.append(...sel.el);
+      refreshControl = () => sel.show(String(S(def.id)));
     } else if (def.type === "color") {
       const input = Object.assign(settingsEl("input", "ul-set-color"), { type: "color" });
       input.setAttribute("aria-label", def.label);
@@ -995,14 +1224,14 @@
     resetBtn.title = "Reset to default";
     resetBtn.setAttribute("aria-label", `Reset ${def.label}`);
     resetBtn.addEventListener("click", () => {
-      setSetting(def.id, def.default);
+      setSetting(def.id, defaultOf(def));
       refresh();
     });
     ctl.appendChild(resetBtn);
 
     function refresh() {
       refreshControl();
-      resetBtn.style.visibility = S(def.id) === def.default ? "hidden" : "visible";
+      resetBtn.style.visibility = S(def.id) === defaultOf(def) ? "hidden" : "visible";
     }
     refresh();
     return row;
@@ -1055,12 +1284,69 @@
     ["dotsPulseMax", "Beat pulse", "Beat pulse size"],
     ["beatBg", "Background", "Background reacts to the beat"],
     ["beatBgStrength", "Background", "Background beat strength"],
+    ["theme", "Appearance"],
     ["fontSize", "Text"],
     ["bgVocals", "Background vocals"],
     ["mergeSyllables", "Words"],
+    ["aiSync", "Lyrics sources"],
     ["autoScroll", "Scrolling"],
     ["reduceMotion", "Performance"],
   ];
+
+  // Quick settings › "Sync this song with AI": works any time, even over word sync.
+  function buildAiRow() {
+    const row = settingsEl("div", "ul-set-row");
+    const label = settingsEl("div", "ul-set-label", "Sync this song with AI");
+    const idle = "Times every word of this song, even if it already has word sync.";
+    const desc = settingsEl("div", "ul-set-desc", idle);
+    desc.setAttribute("role", "status");
+    label.appendChild(desc);
+    const link = settingsEl("input", "ul-set-text");
+    link.type = "url";
+    link.placeholder = "YouTube link (optional)";
+    link.setAttribute("aria-label", "YouTube link of this song, for AI sync (optional)");
+    link.addEventListener("input", () => { aiNote = null; showStatus(); }); // a new link is a new try
+    const ctl = settingsEl("div", "ul-set-ctl");
+    ctl.appendChild(link);
+    const go = settingsEl("button", "ul-btn", "Sync");
+    go.addEventListener("click", async () => {
+      const run = startManualAiSync(link.value.trim());
+      showStatus();
+      await run;
+      showStatus();
+    });
+    ctl.appendChild(go);
+    if (aiManualUris().includes(currentTrackUri) || (sourceResults.get(currentTrackUri) || []).some((l) => l.provider === AI_PROVIDER)) {
+      const remove = settingsEl("button", "ul-btn", "Remove");
+      remove.setAttribute("aria-label", "Remove AI sync from this song");
+      remove.addEventListener("click", async () => {
+        remove.disabled = true;
+        await removeAiSync();
+        remove.remove();
+      });
+      ctl.appendChild(remove);
+    }
+    row.append(label, ctl);
+
+    // This button's progress or result; without either, what automatic AI sync is doing.
+    async function showStatus() {
+      const auto = aiJob || await aiCall("/status");
+      const note = aiNote?.uri === currentTrackUri ? aiNote : null;
+      const state = !aiJob && auto?.uri === currentTrackUri ? auto.state : "";
+      go.textContent = note?.sound ? "Use anyway" : "Sync";
+      go.disabled = !!aiJob || state === "aligning";
+      desc.textContent = aiJob ? (aiJob.uri === currentTrackUri ? aiJob.text : "Another song is still being timed.")
+        : state === "aligning" ? "Timing the words..."
+        : note ? note.text
+        : state === "waiting" || state === "recording" ? "Automatic AI sync is listening while this song plays. Press Sync to time it now instead."
+        : state === "failed" ? `Automatic AI sync stopped: ${auto.error} Press Sync to time it now instead.`
+        : state === "done" ? "Done. The AI timing shows the next time this song plays."
+        : auto ? idle : `${idle} With an NVIDIA graphics card, the helper in the README makes it faster.`;
+    }
+    showStatus();
+    const timer = setInterval(() => (row.isConnected ? showStatus() : clearInterval(timer)), 3000);
+    return row;
+  }
 
   function buildQuickPage() {
     const page = settingsEl("div", "ul-set-page");
@@ -1080,16 +1366,16 @@
       : "No lyrics loaded for this song yet."));
     const ctl = settingsEl("div", "ul-set-ctl");
     if (found.length) {
-      const sel = settingsEl("select", "ul-set-select");
-      sel.setAttribute("aria-label", "Source");
       const syncLabel = { syllable: "word sync", line: "line sync", static: "not synced" };
-      found.forEach((l, i) => sel.appendChild(new Option(`${l.provider || "Lyrics"}, ${syncLabel[l.type] || l.type}`, String(i))));
-      sel.value = String(Math.max(0, found.indexOf(currentLyrics)));
-      sel.addEventListener("change", () => pickLyricsSource(found[Number(sel.value)]));
-      ctl.appendChild(sel);
+      const options = found.map((l) => ({ value: l, label: `${l.provider || "Lyrics"}, ${syncLabel[l.type] || l.type}` }));
+      const sel = buildSelect("Source", options, pickLyricsSource);
+      sel.show(found.includes(currentLyrics) ? currentLyrics : found[0]);
+      ctl.append(...sel.el);
     }
     row.append(label, ctl);
     sourceGroup.appendChild(row);
+
+    sourceGroup.appendChild(buildAiRow());
 
     const actions = settingsEl("div", "ul-set-actions");
     const all = settingsEl("button", "ul-btn", "All settings");
@@ -1244,6 +1530,285 @@
   // ============================================================================
   // STYLES
   // ============================================================================
+  // Theme pictures, drawn once as SVG; a little different every time Spotify starts.
+  const themeSvg = (w, h, body, fit = "none") => `url("data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="${fit}">${body}</svg>`)}")`;
+  const between = (a, b) => a + Math.random() * (b - a);
+
+  function bubbleSvg(count, size) {
+    let dots = "";
+    for (let i = 0; i < count; i++) {
+      const r = between(0.35, 1) * size;
+      dots += `<g transform="translate(${between(20, 880).toFixed()} ${between(20, 880).toFixed()})" opacity="${between(0.35, 0.9).toFixed(2)}"><circle r="${r.toFixed(1)}" fill="url(#b)"/><circle cx="${(-r * 0.35).toFixed(1)}" cy="${(-r * 0.4).toFixed(1)}" r="${(r * 0.16).toFixed(1)}" fill="#ffffff" opacity=".8"/></g>`;
+    }
+    return themeSvg(900, 900, `<radialGradient id="b"><stop offset=".55" stop-color="#9fe4ff" stop-opacity=".03"/><stop offset=".88" stop-color="#b9ecff" stop-opacity=".3"/><stop offset="1" stop-color="#d9f6ff" stop-opacity="0"/></radialGradient>${dots}`);
+  }
+
+  function emberSvg(count, size) {
+    let dots = "";
+    for (let i = 0; i < count; i++) {
+      const [x, y, r] = [between(20, 880), between(20, 880), between(0.5, 1) * size];
+      dots += `<circle cx="${x.toFixed()}" cy="${y.toFixed()}" r="${(r * 4).toFixed(1)}" fill="url(#e${i % 3})" opacity="${between(0.5, 1).toFixed(2)}"/>`;
+    }
+    const glow = ["#ffd27a", "#ff9a3d", "#ff5a1f"].map((c, i) => `<radialGradient id="e${i}"><stop stop-color="#fff3d6"/><stop offset=".2" stop-color="${c}"/><stop offset=".4" stop-color="${c}" stop-opacity=".28"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></radialGradient>`).join("");
+    return themeSvg(900, 900, glow + dots);
+  }
+
+  // Hydro and Vortex are painted on canvases, once, when the theme is chosen; CSS then only moves them.
+  function paint(className, width, height, draw) {
+    const canvas = Object.assign(document.createElement("canvas"), { className, width, height });
+    draw(canvas.getContext("2d"), width, height);
+    return canvas;
+  }
+
+  // One seamless tile of sunlight rippling through water.
+  function causticTile(size) {
+    return paint("", size, size, (ctx) => {
+      const image = ctx.createImageData(size, size);
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const px = (x / size) * 2 * Math.PI - 250;
+          const py = (y / size) * 2 * Math.PI - 250;
+          let [ix, iy, c] = [px, py, 1];
+          for (let n = 1; n <= 5; n++) {
+            const t = 11.5 * (1 - 3.5 / n);
+            [ix, iy] = [px + Math.cos(t - ix) + Math.sin(t + iy), py + Math.sin(t - iy) + Math.cos(t + ix)];
+            c += 1 / Math.hypot((px * 0.005) / Math.sin(ix + t), (py * 0.005) / Math.cos(iy + t));
+          }
+          const light = Math.min(1, Math.abs(1.17 - (c / 5) ** 1.4) ** 8);
+          image.data.set([150 + 105 * light, 225 + 30 * light, 255, 255 * light], (y * size + x) * 4);
+        }
+      }
+      ctx.putImageData(image, 0, 0);
+    });
+  }
+
+  function hydroFx() {
+    const tile = causticTile(320);
+    const surface = settingsEl("div", "ul-hydro-surface");
+    for (const className of ["ul-hydro-light", "ul-hydro-light far"]) {
+      surface.appendChild(paint(className, 1280, 1280, (ctx, w, h) => {
+        ctx.fillStyle = ctx.createPattern(tile, "repeat");
+        ctx.fillRect(0, 0, w, h);
+      }));
+    }
+    // Small on purpose: stretched over the window it turns soft.
+    const rays = paint("ul-hydro-rays", 240, 150, (ctx) => {
+      ctx.filter = "blur(4px)";
+      for (let i = 0; i < 13; i++) {
+        const x = 20 + i * 18 + between(-7, 7);
+        const width = between(3, 13);
+        const light = ctx.createLinearGradient(0, 0, 0, 150);
+        light.addColorStop(0, `rgba(190, 238, 255, ${between(0.12, 0.42).toFixed(2)})`);
+        light.addColorStop(between(0.6, 1), "rgba(120, 210, 255, 0)");
+        ctx.fillStyle = light;
+        ctx.beginPath();
+        const lean = (x - 140) * 0.7;
+        [[x, -8], [x + width, -8], [x + width * 2.4 + lean, 158], [x - width + lean, 158]].forEach(([a, b]) => ctx.lineTo(a, b));
+        ctx.fill();
+      }
+    });
+    return [rays, surface];
+  }
+
+  // A ring of the whirlpool: thin streaks that follow the same spiral, thicker along three arms.
+  function whirlRing(className, size, from, to, count) {
+    return paint(className, size, size, (ctx) => {
+      const pull = 0.3;
+      ctx.translate(size / 2, size / 2);
+      ctx.globalCompositeOperation = "lighter";
+      for (let i = 0; i < count; i++) {
+        const start = from + (to - from) * Math.sqrt(Math.random());
+        const angle = between(0, 2 * Math.PI);
+        const arm = (0.5 + 0.5 * Math.cos(3 * (angle - Math.log(start) / pull))) ** 2;
+        const strength = (0.12 + 0.88 * arm) * between(0.35, 1);
+        const length = between(0.25, 1.1);
+        const width = between(0.6, 3.4) * (0.5 + start);
+        const near = Math.max(0, 1 - start * 1.5); // white-hot inside, deep teal outside
+        ctx.strokeStyle = `rgb(${24 + 206 * near}, ${178 + 77 * near}, ${166 + 80 * near})`;
+        for (let step = 0; step < 16; step++) {
+          const at = (t) => {
+            const r = Math.min(1, start * Math.exp(pull * length * t)) * (size / 2);
+            return [r * Math.cos(angle + length * t), r * Math.sin(angle + length * t)];
+          };
+          const edge = Math.min(1, (1 - Math.hypot(...at(step / 16)) / (size / 2)) * 4);
+          ctx.globalAlpha = strength * Math.sin((Math.PI * (step + 0.5)) / 16) * Math.max(0, edge);
+          ctx.lineWidth = width;
+          ctx.beginPath();
+          ctx.moveTo(...at(step / 16));
+          ctx.lineTo(...at((step + 1) / 16));
+          ctx.stroke();
+        }
+      }
+    });
+  }
+
+  function vortexFx() {
+    const disc = settingsEl("div", "ul-whirl");
+    disc.append(
+      whirlRing("ul-whirl-ring outer", 1600, 0.3, 0.98, 1500),
+      whirlRing("ul-whirl-ring middle", 1200, 0.2, 0.9, 900),
+      whirlRing("ul-whirl-ring inner", 900, 0.16, 0.85, 600),
+      settingsEl("div", "ul-whirl-eye"));
+    return [disc];
+  }
+
+  // Electro: a flight between two circuit boards, drawn by the graphics card. Traces bend in 45 degree steps,
+  // data runs along them all the time, and a live arc crosses the horizon.
+  const CIRCUIT_SHADER = `#version 300 es
+    precision highp float;
+    uniform vec2 size; uniform float time; uniform float beat; uniform float levels[32]; uniform float notes[12]; out vec4 color;
+    const vec3 BLUE = vec3(0.0, 0.38, 0.88), GREEN = vec3(0.66, 0.925, 0.11);
+    float hash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yzx + 33.33); return fract((p.x + p.y) * p.z); }
+    float noise(float x, float row) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(hash(vec3(i, row, 7.0)), hash(vec3(i + 1.0, row, 7.0)), f) - 0.5; }
+    float arc(float x, float row) { return noise(x * 3.0, row) * 0.6 + noise(x * 9.0, row + 1.0) * 0.28 + noise(x * 27.0, row + 2.0) * 0.12; }
+    void main() {
+      vec2 uv = (gl_FragCoord.xy - 0.5 * size) / size.y;
+      float rise = uv.y - 0.17;                       // the horizon, a little above the middle
+      float board = rise > 0.0 ? 1.0 : 0.0;
+      float away = (board > 0.5 ? 0.30 : 0.42) / max(abs(rise), 0.0015);
+      vec2 at = vec2((uv.x - 0.1) * away, away);
+      float pixel = away / size.y;                    // one pixel, measured on the board
+      float along = at.y + time * 0.55;
+
+      // A bus is five traces that turn together.
+      float bus = floor(at.x / 0.9);
+      float x = at.x - (bus + 0.5) * 0.9;
+      float cell = floor(along / 1.7), part = fract(along / 1.7);
+      float turn = 0.17, from = (floor(hash(vec3(bus, cell, board)) * 3.0) - 1.0) * turn, to = (floor(hash(vec3(bus, cell + 1.0, board)) * 3.0) - 1.0) * turn;
+      float bend = clamp((part - 0.8) * 1.7 / turn, 0.0, 1.0);
+      x -= mix(from, to, bend);
+      // On a bend the depth of one pixel counts too, or far traces break into dashes.
+      float soft = bend > 0.0 && bend < 1.0 && from != to ? max(pixel, pixel * away * 2.4) : pixel;
+      float lane = clamp(round(x / 0.1), -2.0, 2.0);
+      float off = abs(x - lane * 0.1);
+      float id = bus * 5.0 + lane;
+
+      float here = step(0.24, hash(vec3(id, cell, board + 3.0))), next = step(0.24, hash(vec3(id, cell + 1.0, board + 3.0)));
+      float seam = 0.55;                              // traces start and stop here, on a solder pad
+      float before = step(0.24, hash(vec3(id, cell - 1.0, board + 3.0)));
+      float live = part < seam ? before : here;
+      float sharp = min(1.0, 0.007 / soft);
+      float trace = live * smoothstep(0.007 + soft, 0.007, off) * sharp;
+      float glow = live * exp(-off * 34.0);
+      float ring = abs(length(vec2(x - lane * 0.1, (part - seam) * 1.7)) - 0.026);
+      float pad = abs(before - here) * smoothstep(0.008 + pixel, 0.008, ring) * min(1.0, 0.008 / pixel);
+
+      // Data: comets with a bright head, half of them coming towards you.
+      float way = hash(vec3(id, 1.0, board)) > 0.5 ? 1.0 : -1.0;
+      float speed = 0.28 + 0.5 * hash(vec3(id, 2.0, board));
+      float run = fract(way * along * 0.21 + time * speed + hash(vec3(id, 4.0, board)));
+      float comet = pow(run, 16.0) * smoothstep(1.0, 0.985, run);
+      float data = comet * live * (smoothstep(0.012 + soft, 0.003, off) * min(1.0, 0.014 / soft) * 3.2 + glow * 1.1);
+
+      // Fine grid between the traces.
+      vec2 mesh = abs(fract(vec2(at.x, along) / 0.3 + 0.5) - 0.5) * 0.3;
+      float grid = max(smoothstep(0.003 + pixel, 0.003, mesh.x) * min(1.0, 0.003 / pixel), smoothstep(0.003 + pixel * away * 2.4, 0.003, mesh.y) * min(1.0, 0.003 / (pixel * away * 2.4)));
+
+      vec3 tint = mix(BLUE, GREEN, smoothstep(-0.55, 0.75, uv.x + (hash(vec3(bus, 9.0, board)) - 0.5) * 0.7));
+      tint *= mix(1.75, 1.0, tint.g); // blue looks darker than green at the same strength
+      float fog = exp(-away * 0.2) * smoothstep(0.0, 0.07, abs(rise)) * (board > 0.5 ? 0.75 : 1.0);
+      vec3 light = tint * (trace * 0.62 + glow * 0.13 + pad * 0.95 + grid * 0.12) * (1.0 + beat) * fog;
+      light += (tint * 1.7 + 0.55 * smoothstep(0.3, 1.0, comet) * step(off, 0.012 + soft)) * data * (1.0 + beat * 0.8) * (fog * 0.8 + 0.2 * exp(-away * 0.1) * smoothstep(0.0, 0.03, abs(rise)));
+
+      // The horizon: haze and three live strands. Each hit starts in the middle and runs out to both sides,
+      // and the notes that sound decide the shape.
+      float reach = min(abs(uv.x - 0.1) * 34.0, 30.99);
+      int spot = int(reach);
+      float loud = mix(levels[max(spot - 1, 0)] + levels[spot] * 2.0 + levels[spot + 1], levels[spot] + levels[spot + 1] * 2.0 + levels[min(spot + 2, 31)], fract(reach)) / 4.0;
+      vec3 sky = mix(BLUE * 1.15, GREEN * 0.8, smoothstep(-0.6, 0.8, uv.x));
+      light += sky * (exp(-abs(rise) * 11.0) * 0.3 + exp(-abs(rise) / (0.02 + 0.08 * loud)) * 0.6 * loud);
+      for (float i = 0.0; i < 3.0; i++) {
+        float across = uv.x + i * 5.0 + time * (0.22 - 0.25 * i), crackle = time * (5.0 + 2.0 * i), shape = i * 5000.0 + floor(crackle) * 3.0;
+        float height = mix(arc(across, shape), arc(across, shape + 3.0), fract(crackle)) * (0.045 + 0.05 * loud);
+        for (int n = 0; n < 12; n++) {
+          float note = float(n);
+          height += notes[n] * sin(uv.x * (6.0 + note * 4.3) - time * (2.0 + note * 0.7) + note * 1.7 + i * 1.1) * loud * (0.1 - 0.026 * i);
+        }
+        float bolt = abs(rise - height) / sqrt(1.0 + pow(dFdx(height) * size.y, 2.0)); // as thick on a steep part as on a flat one
+        light += (sky * 1.3 + 0.25) * (0.0016 / (bolt + 0.0012)) * (0.3 + 0.55 * loud) * (1.0 - 0.25 * i);
+      }
+      light += vec3(0.0, 0.028, 0.07);
+      color = vec4(light / (1.0 + light * 0.35), 1.0);
+    }`;
+
+  let themeFrame = null; // called every frame while the lyrics are open, for a theme that draws itself
+
+  function electroFx() {
+    const canvas = settingsEl("canvas", "ul-circuit");
+    const gl = canvas.getContext("webgl2", { alpha: false, antialias: false });
+    if (!gl) return []; // no graphics card: the plain colours stay
+    const program = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, `#version 300 es
+      void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }`], [gl.FRAGMENT_SHADER, CIRCUIT_SHADER]]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      console.warn("[Upgraded Lyrics] Electro can't draw here:", gl.getProgramInfoLog(program));
+      return [];
+    }
+    gl.useProgram(program);
+    const [size, time, beat, levels, notes] = ["size", "time", "beat", "levels", "notes"].map((name) => gl.getUniformLocation(program, name));
+    const wave = { strength: 0, levels: new Float32Array(32), notes: new Float32Array(12) };
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let drawn = "";
+    themeFrame = (progressMs) => {
+      const scale = Math.min(0.8, 1600 / innerWidth); // sharp enough, and a 4K screen costs no more
+      const [w, h] = [Math.round(innerWidth * scale), Math.round(innerHeight * scale)];
+      const moving = !S("reduceMotion") && !still.matches;
+      if (!moving && drawn === `${w} ${h}`) return;
+      if (canvas.width !== w || canvas.height !== h) {
+        Object.assign(canvas, { width: w, height: h });
+        gl.viewport(0, 0, w, h);
+      }
+      gl.uniform2f(size, w, h);
+      gl.uniform1f(time, moving ? (performance.now() / 1000) % 3600 : 8);
+      gl.uniform1f(beat, moving ? Math.min(1, beatLevel * 1.4) : 0);
+      const strength = moving && S("beatBg") && isTrackPlaying() ? getBeatSensitivity() / 50 : 0;
+      wave.strength += (strength - wave.strength) * 0.08; // settles when the music stops
+      const music = musicSource();
+      // Every step away from the middle shows the music 26 ms earlier. The power keeps quiet parts low.
+      wave.levels.forEach((_, i) => { wave.levels[i] = Math.min(1.2, 1.6 * music.level(progressMs - i * 26) ** 2.2 * wave.strength); });
+      const sounding = music.notes(progressMs) || Array(12).fill(1);
+      const total = Math.hypot(...sounding) || 1;
+      wave.notes.forEach((was, i) => { wave.notes[i] = was + (sounding[i] / total - was) * 0.25; });
+      gl.uniform1fv(levels, wave.levels);
+      gl.uniform1fv(notes, wave.notes);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      drawn = moving ? "" : `${w} ${h}`;
+    };
+    themeFrame(getSmoothProgressMs());
+    canvas.addEventListener("webglcontextlost", () => setTimeout(() => {
+      if (!canvas.isConnected) return; // we let go of it ourselves
+      overlayEl.querySelector(".ul-theme-fx").dataset.drawn = "";
+      drawThemeFx();
+    }, 1000));
+    return [canvas];
+  }
+
+  function drawThemeFx() {
+    const fx = overlayEl.querySelector(".ul-theme-fx");
+    if (fx.dataset.drawn === S("theme")) return;
+    fx.dataset.drawn = S("theme");
+    fx.querySelector(".ul-circuit")?.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext(); // frees the graphics card now
+    themeFrame = null;
+    fx.replaceChildren(...({ electro: electroFx, hydro: hydroFx, vortex: vortexFx }[S("theme")]?.() || []));
+  }
+
+  function ridgeSvg(color, light, rough) {
+    const [p1, p2, p3] = [between(0, 6), between(0, 6), between(0, 6)];
+    let d = "M0 300";
+    for (let x = 0; x <= 1600; x += 16) {
+      const y = 110 + 48 * Math.sin(x / 260 + p1) + 24 * Math.sin(x / 97 + p2) + rough * Math.sin(x / 31 + p3) + between(-rough, rough) * 0.35;
+      d += `L${x} ${y.toFixed(1)}`;
+    }
+    return themeSvg(1600, 300, `<linearGradient id="g" x2="0" y2="1"><stop stop-color="${light}"/><stop offset=".7" stop-color="${color}"/></linearGradient><path fill="url(#g)" d="${d}L1600 300Z"/>`);
+  }
+
   const STYLE_ID = "upgraded-lyrics-styles";
   function injectStyles() {
     if (document.getElementById(STYLE_ID)) return;
@@ -1342,12 +1907,12 @@
 
       /* Product skin: layers lit from above. Raised = lighter top edge + drop shadow;
          recessed wells = inner shadow. Static gradients only (nothing re-blurs per frame). */
-      #upgraded-lyrics-overlay,
-      #ul-settings-modal {
+      :where(#upgraded-lyrics-overlay, #ul-settings-modal) {
         --ul-ink: #f4f7f5;
         --ul-ink-2: rgba(236, 242, 239, 0.64);
         --ul-accent: #1ed760;
         --ul-accent-deep: #169c46;
+        --ul-accent-hi: #3cea7e;
         --ul-edge: rgba(255, 255, 255, 0.1);
         --ul-raised: linear-gradient(180deg, rgba(255, 255, 255, 0.15), rgba(255, 255, 255, 0.05));
         --ul-raised-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.08));
@@ -1356,6 +1921,280 @@
         --ul-pressed-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.35);
         --ul-well: rgba(0, 0, 0, 0.22);
         --ul-well-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.4), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+      }
+
+      /* Themes. Pictures sit between the art and the vignette and only move by transform or opacity. */
+      .ul-theme-fx,
+      .ul-theme-fx::before,
+      .ul-theme-fx::after {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      .ul-theme-fx {
+        z-index: 0;
+        overflow: hidden;
+      }
+
+      [data-ul-theme="song"] { --ul-accent: var(--ul-song-1, #1ed760); }
+      [data-ul-theme="glass"] { --ul-accent: #8fd0ff; }
+      [data-ul-theme="electro"] { --ul-accent: #a8ec1c; } /* UBAR green, with UBAR blue #0061e0 below */
+      [data-ul-theme="hydro"] { --ul-accent: #45b6ff; }
+      [data-ul-theme="pyro"] { --ul-accent: #ff8a3d; }
+      [data-ul-theme="vortex"] { --ul-accent: #3fe0c0; }
+      [data-ul-theme="earth"] { --ul-accent: #dba94a; }
+      [data-ul-theme]:where(:not([data-ul-theme="classic"])) {
+        --ul-accent-hi: color-mix(in srgb, var(--ul-accent), #ffffff 28%);
+        --ul-accent-deep: color-mix(in srgb, var(--ul-accent), #000000 30%);
+        --ul-edge: color-mix(in srgb, var(--ul-accent) 24%, rgba(255, 255, 255, 0.08));
+      }
+      [data-ul-theme]:where(:not([data-ul-theme="classic"])) .ul-track-panel {
+        background: linear-gradient(165deg, color-mix(in srgb, var(--ul-accent) 17%, transparent), color-mix(in srgb, var(--ul-accent) 4%, transparent) 60%);
+        border-color: var(--ul-edge);
+      }
+      [data-ul-theme]:where(:not([data-ul-theme="classic"])) :is(.ul-set-card, .ul-menu) {
+        background: linear-gradient(180deg, color-mix(in srgb, var(--ul-accent) 15%, #1e2026), color-mix(in srgb, var(--ul-accent) 5%, #131417));
+        border-color: var(--ul-edge);
+      }
+
+      [data-ul-theme="song"] .ul-theme-fx {
+        background:
+          radial-gradient(60vmax 50vmax at 88% 8%, color-mix(in srgb, var(--ul-song-2, transparent) 58%, transparent), transparent),
+          radial-gradient(70vmax 60vmax at 12% 96%, color-mix(in srgb, var(--ul-song-1, transparent) 52%, transparent), transparent);
+      }
+
+      [data-ul-theme="glass"] {
+        --ul-edge: rgba(255, 255, 255, 0.28);
+        --ul-raised: linear-gradient(160deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.1) 55%, rgba(255, 255, 255, 0.18));
+        --ul-raised-hover: linear-gradient(160deg, rgba(255, 255, 255, 0.46), rgba(255, 255, 255, 0.18) 55%, rgba(255, 255, 255, 0.28));
+        --ul-well: rgba(255, 255, 255, 0.1);
+        --ul-ink-2: rgba(244, 248, 255, 0.8);
+      }
+      [data-ul-theme="glass"] :is(.ul-track-panel, .ul-lyrics-scroll) {
+        background: linear-gradient(150deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.07) 38%, rgba(255, 255, 255, 0.04) 62%, rgba(255, 255, 255, 0.15));
+        border: 1px solid rgba(255, 255, 255, 0.26);
+        border-radius: 28px;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), inset 1px 0 0 rgba(255, 255, 255, 0.16), 0 30px 70px -28px rgba(0, 0, 0, 0.6);
+      }
+      /* No backdrop blur on these two: it would be redrawn on every beat and word, and the art behind is already soft. */
+      [data-ul-theme="glass"] .ul-lyrics-scroll {
+        box-sizing: border-box;
+        padding-left: 40px;
+        padding-right: 40px;
+        background-color: rgba(8, 12, 20, 0.22);
+      }
+      [data-ul-theme="glass"] :is(.ul-set-card, .ul-menu) {
+        background: linear-gradient(150deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.05) 45%, rgba(255, 255, 255, 0.1)), rgba(26, 32, 44, 0.72);
+        backdrop-filter: blur(28px) saturate(1.5);
+        border-color: rgba(255, 255, 255, 0.28);
+      }
+
+      [data-ul-theme="electro"] {
+        --ul-raised: linear-gradient(180deg, rgba(43, 130, 255, 0.34), rgba(0, 97, 224, 0.14));
+        --ul-raised-hover: linear-gradient(180deg, rgba(168, 236, 28, 0.34), rgba(168, 236, 28, 0.12));
+        --ul-well: rgba(1, 10, 26, 0.6);
+      }
+      [data-ul-theme="electro"] :is(.ul-track-panel, .ul-set-card, .ul-menu, .ul-brand, .ul-btn) {
+        font-family: Bahnschrift, "DIN Alternate", var(--font-family, sans-serif);
+      }
+      /* Machined: small corners, and lit brackets around the panel. */
+      [data-ul-theme="electro"] .ul-track-panel {
+        --bracket: linear-gradient(var(--ul-accent), var(--ul-accent));
+        border-radius: 6px;
+        border-color: rgba(43, 130, 255, 0.4);
+        background:
+          var(--bracket) 0 0 / 26px 2px, var(--bracket) 0 0 / 2px 26px,
+          var(--bracket) 100% 0 / 26px 2px, var(--bracket) 100% 0 / 2px 26px,
+          var(--bracket) 0 100% / 26px 2px, var(--bracket) 0 100% / 2px 26px,
+          var(--bracket) 100% 100% / 26px 2px, var(--bracket) 100% 100% / 2px 26px,
+          linear-gradient(150deg, rgba(2, 30, 74, 0.86), rgba(2, 14, 34, 0.8));
+        background-repeat: no-repeat;
+      }
+      [data-ul-theme="electro"] :is(.ul-btn, .ul-timing-wrap, .ul-badge, .ul-brand-mark, .ul-set-select, .ul-menu, .ul-menu-item, .ul-set-group) {
+        border-radius: 4px;
+      }
+      [data-ul-theme="electro"] .ul-ctrl-btn {
+        border-radius: 6px;
+      }
+      [data-ul-theme="electro"] .ul-ctrl-btn.play {
+        border-color: var(--ul-accent-hi);
+        background: linear-gradient(180deg, var(--ul-accent-hi), var(--ul-accent));
+        box-shadow: 0 0 22px -4px var(--ul-accent), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+      }
+      [data-ul-theme="electro"] :is(.ul-set-card, .ul-menu) {
+        background: linear-gradient(180deg, #0c2550, #071426);
+      }
+      [data-ul-theme="electro"] .ul-set-card {
+        border-radius: 8px;
+      }
+      [data-ul-theme="electro"] .ul-theme-fx {
+        background: linear-gradient(100deg, #01215c, #03101f 55%, #1f3204);
+      }
+      .ul-circuit {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+
+      [data-ul-theme="hydro"] .ul-theme-fx {
+        background:
+          radial-gradient(75vmax 46vmax at 60% -12%, rgba(120, 222, 255, 0.75), rgba(30, 140, 220, 0.4) 45%, transparent),
+          linear-gradient(180deg, rgba(8, 104, 176, 0.75), rgba(3, 52, 110, 0.72) 45%, rgba(1, 12, 34, 0.88));
+      }
+      /* The water's surface, seen from below: a flat sheet tilted away overhead. */
+      .ul-hydro-surface {
+        position: absolute;
+        top: 0;
+        left: -100%;
+        width: 300%;
+        height: 110vh;
+        overflow: hidden;
+        transform-origin: 50% 0;
+        transform: perspective(70vh) rotateX(-56deg);
+        mask-image: linear-gradient(180deg, #000 10%, transparent 92%);
+      }
+      .ul-hydro-light {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 240vmax;
+        height: 240vmax;
+        opacity: 0.5;
+        animation: ul-ripple 46s linear infinite;
+        will-change: transform;
+      }
+      .ul-hydro-light.far {
+        width: 340vmax;
+        height: 340vmax;
+        opacity: 0.34;
+        animation-duration: 67s;
+        animation-direction: reverse;
+      }
+      @keyframes ul-ripple {
+        to { transform: translate(-25%, -25%); } /* one tile */
+      }
+      .ul-hydro-rays {
+        position: absolute;
+        inset: 0 -10%;
+        width: 120%;
+        height: 100%;
+        transform-origin: 60% 0;
+        animation: ul-sway 13s ease-in-out infinite alternate;
+        will-change: transform, opacity;
+      }
+      @keyframes ul-sway {
+        from { transform: skewX(-4deg); opacity: 0.55; }
+        to { transform: skewX(5deg); opacity: 1; }
+      }
+      [data-ul-theme="hydro"] .ul-theme-fx::before,
+      [data-ul-theme="hydro"] .ul-theme-fx::after {
+        content: "";
+        inset: 0 0 -900px;
+        background: ${bubbleSvg(16, 5)} 0 0 / 900px 900px;
+        animation: ul-embers 38s linear infinite;
+        will-change: transform;
+      }
+      [data-ul-theme="hydro"] .ul-theme-fx::after {
+        background-image: ${bubbleSvg(5, 13)};
+        background-position: 340px 0;
+        animation-duration: 21s;
+      }
+
+      [data-ul-theme="pyro"] .ul-theme-fx {
+        background:
+          radial-gradient(90vmax 42vmax at 50% 112%, rgba(255, 120, 30, 0.62), rgba(214, 40, 10, 0.3) 48%, transparent),
+          radial-gradient(50vmax 40vmax at 96% 0%, rgba(170, 24, 10, 0.4), transparent);
+      }
+      [data-ul-theme="pyro"] .ul-theme-fx::before,
+      [data-ul-theme="pyro"] .ul-theme-fx::after {
+        content: "";
+        inset: 0 0 -900px;
+        background: ${emberSvg(30, 2.4)} 0 0 / 900px 900px;
+        animation: ul-embers 30s linear infinite;
+        will-change: transform;
+      }
+      [data-ul-theme="pyro"] .ul-theme-fx::after {
+        background-image: ${emberSvg(10, 4.5)};
+        background-position: 300px 0;
+        animation-duration: 17s;
+      }
+      @keyframes ul-embers {
+        to { transform: translateY(-900px); }
+      }
+
+      [data-ul-theme="vortex"] .ul-theme-fx {
+        background:
+          radial-gradient(26vmax 17vmax at 64% 54%, rgba(120, 255, 226, 0.5), transparent),
+          radial-gradient(78vmax 46vmax at 64% 54%, rgba(28, 200, 172, 0.55), rgba(8, 104, 108, 0.36) 45%, transparent),
+          linear-gradient(200deg, rgba(3, 34, 44, 0.7), rgba(1, 12, 16, 0.8));
+      }
+      /* A whirlpool lying back at an angle; its rings turn faster towards the eye. */
+      .ul-whirl {
+        position: absolute;
+        top: 54%;
+        left: 64%;
+        width: 150vmax;
+        height: 150vmax;
+        margin: -75vmax 0 0 -75vmax;
+        transform: perspective(150vmax) rotateX(52deg) rotateY(-8deg);
+      }
+      .ul-whirl-ring {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        animation: ul-spin 150s linear infinite reverse;
+        will-change: transform;
+      }
+      .ul-whirl-ring.middle {
+        inset: 24%;
+        width: 52%;
+        height: 52%;
+        animation-duration: 64s;
+      }
+      .ul-whirl-ring.inner {
+        inset: 38%;
+        width: 24%;
+        height: 24%;
+        animation-duration: 24s;
+      }
+      .ul-whirl-eye {
+        position: absolute;
+        inset: 45%;
+        border-radius: 50%;
+        background: radial-gradient(closest-side, #010807 22%, rgba(1, 10, 9, 0.75) 42%, rgba(190, 255, 242, 0.5) 58%, transparent);
+      }
+      @keyframes ul-spin {
+        to { transform: rotate(360deg); }
+      }
+
+      [data-ul-theme="earth"] .ul-theme-fx {
+        background:
+          radial-gradient(60vmax 46vmax at 80% 40%, rgba(255, 206, 120, 0.8), rgba(226, 138, 52, 0.42) 22%, rgba(150, 78, 30, 0.24) 55%, transparent),
+          linear-gradient(180deg, rgba(52, 34, 24, 0.55), rgba(140, 78, 34, 0.5));
+      }
+      [data-ul-theme="earth"] .ul-theme-fx::before,
+      [data-ul-theme="earth"] .ul-theme-fx::after {
+        content: "";
+        inset: auto 0 0;
+        height: 100%;
+        background:
+          ${ridgeSvg("#1f2712", "#56662f", 5)} bottom / 100% 34vh no-repeat,
+          ${ridgeSvg("#4d2f18", "#a86f38", 7)} bottom / 100% 48vh no-repeat;
+      }
+      [data-ul-theme="earth"] .ul-theme-fx::after {
+        background: ${ridgeSvg("#0c0e07", "#242b15", 4)} bottom / 100% 21vh no-repeat;
+      }
+
+      .ul-reduce-motion .ul-theme-fx::before,
+      .ul-reduce-motion .ul-theme-fx::after {
+        animation: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .ul-theme-fx *,
+        .ul-theme-fx::before,
+        .ul-theme-fx::after { animation: none !important; }
       }
 
       .ul-brand {
@@ -1381,9 +2220,9 @@
         display: grid;
         place-items: center;
         color: #04140a;
-        background: linear-gradient(145deg, #3cea7e, #13a048);
+        background: linear-gradient(145deg, var(--ul-accent-hi), var(--ul-accent-deep));
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(0, 0, 0, 0.2),
-          0 6px 14px -6px rgba(30, 215, 96, 0.7);
+          0 6px 14px -6px color-mix(in srgb, var(--ul-accent) 70%, transparent);
       }
 
       .ul-brand-mark svg {
@@ -1511,6 +2350,7 @@
         appearance: none;
         height: 18px;
         margin: 0;
+        border: 0 !important; /* Spotify underlines every input */
         background: transparent;
         cursor: pointer;
       }
@@ -1540,10 +2380,15 @@
         transform: scale(1.15);
       }
 
-      #upgraded-lyrics-overlay :is(button, input, select, textarea):focus-visible,
-      #ul-settings-modal :is(button, input, select, textarea):focus-visible {
+      #upgraded-lyrics-overlay :is(button, input, textarea):focus-visible,
+      #ul-settings-modal :is(button, input, textarea):focus-visible {
         outline: 2px solid var(--ul-accent);
         outline-offset: 2px;
+      }
+
+      /* Spotify underlines every text field. */
+      :is(#upgraded-lyrics-overlay, #ul-settings-modal) input:not(:focus, [type="color"]) {
+        border-color: transparent !important;
       }
 
       .ul-controls {
@@ -1588,6 +2433,27 @@
           0 2px 3px rgba(0, 0, 0, 0.35), 0 14px 28px -10px rgba(0, 0, 0, 0.6);
       }
 
+      .ul-ctrl-btn.small {
+        position: relative;
+        width: 36px;
+        height: 36px;
+      }
+      .ul-ctrl-btn.on {
+        color: var(--ul-accent);
+      }
+      .ul-ctrl-btn.on::after {
+        content: "";
+        position: absolute;
+        bottom: 4px;
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: currentColor;
+      }
+      .ul-ctrl-btn:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
       .ul-ctrl-btn svg {
         display: block;
         pointer-events: none;
@@ -1601,7 +2467,7 @@
       .ul-ctrl-btn.play:hover {
         background: radial-gradient(circle at 50% 28%, #ffffff, #eef2f0 72%);
         box-shadow: inset 0 1px 0 #ffffff, inset 0 -3px 6px rgba(0, 0, 0, 0.1),
-          0 2px 3px rgba(0, 0, 0, 0.35), 0 16px 30px -10px rgba(0, 0, 0, 0.6), 0 0 0 6px rgba(30, 215, 96, 0.14);
+          0 2px 3px rgba(0, 0, 0, 0.35), 0 16px 30px -10px rgba(0, 0, 0, 0.6), 0 0 0 6px color-mix(in srgb, var(--ul-accent) 14%, transparent);
       }
 
       .ul-btn {
@@ -1959,6 +2825,13 @@
         /* no will-change: one GPU layer per letter made scrolling laggy; running animations promote anyway */
       }
 
+      /* Text is only painted inside its box, and Devanagari marks reach above it. */
+      .ul-word,
+      .ul-letter {
+        padding-top: 0.15em;
+        margin-top: -0.15em;
+      }
+
       .ul-word.singing .ul-letter,
       .ul-word.sung .ul-letter {
         background-position: 0% 0;
@@ -2131,7 +3004,7 @@
       .ul-set-text:focus,
       .ul-set-json:focus,
       .ul-set-select:focus {
-        border-color: rgba(30, 215, 96, 0.7);
+        border-color: color-mix(in srgb, var(--ul-accent) 70%, transparent);
       }
 
       .ul-set-viewport {
@@ -2247,7 +3120,7 @@
       }
 
       .ul-set-crumb {
-        color: rgba(30, 215, 96, 0.85);
+        color: color-mix(in srgb, var(--ul-accent) 85%, transparent);
       }
 
       .ul-set-ctl {
@@ -2283,8 +3156,109 @@
         max-width: 220px;
       }
 
-      .ul-set-select option {
-        background: #1b1d22;
+      .ul-set-select {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        min-width: 130px;
+        text-align: left;
+        cursor: pointer;
+        background: var(--ul-raised);
+        box-shadow: var(--ul-raised-shadow);
+      }
+
+      .ul-set-select:hover {
+        background: var(--ul-raised-hover);
+      }
+
+      .ul-set-select::after {
+        content: "";
+        flex: none;
+        width: 6px;
+        height: 6px;
+        margin: -3px 3px 0 0;
+        border: solid var(--ul-ink-2);
+        border-width: 0 1.5px 1.5px 0;
+        transform: rotate(45deg);
+      }
+
+      .ul-menu {
+        position: fixed;
+        inset: auto;
+        margin: 0;
+        padding: 6px;
+        box-sizing: border-box;
+        max-width: 300px;
+        overflow-y: auto;
+        color: var(--ul-ink);
+        background: linear-gradient(180deg, #2a2d34, #1b1d22);
+        border: 1px solid var(--ul-edge);
+        border-radius: 14px;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 2px 6px rgba(0, 0, 0, 0.4), 0 24px 48px -12px rgba(0, 0, 0, 0.75);
+        outline: none;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+      }
+
+      .ul-menu-item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        padding: 8px 10px;
+        border: 0;
+        border-radius: 9px;
+        background: none;
+        color: inherit;
+        font: inherit;
+        font-size: 13px;
+        text-align: left;
+        cursor: pointer;
+      }
+
+      .ul-menu-item:has(.ul-menu-cover) {
+        padding: 6px 10px 6px 6px;
+      }
+
+      .ul-menu-item:hover,
+      .ul-menu-item:focus-visible {
+        background: rgba(255, 255, 255, 0.1);
+      }
+
+      .ul-menu-item[aria-checked="true"] {
+        color: var(--ul-accent);
+      }
+
+      .ul-menu-item[aria-checked="true"]::after {
+        content: "";
+        flex: none;
+        width: 5px;
+        height: 9px;
+        margin: -3px 3px 0 auto;
+        border: solid currentColor;
+        border-width: 0 2px 2px 0;
+        transform: rotate(45deg);
+      }
+
+      .ul-menu-cover {
+        flex: none;
+        width: 36px;
+        height: 36px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.08) center / cover;
+      }
+
+      .ul-menu-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .ul-menu-empty {
+        padding: 10px;
+        font-size: 13px;
+        color: var(--ul-ink-2);
       }
 
       .ul-set-color {
@@ -2325,8 +3299,8 @@
       }
 
       .ul-switch[aria-checked="true"] {
-        background: linear-gradient(180deg, #1ec95a, #17a64a);
-        box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.25), 0 0 12px -2px rgba(30, 215, 96, 0.5);
+        background: linear-gradient(180deg, var(--ul-accent), var(--ul-accent-deep));
+        box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.25), 0 0 12px -2px color-mix(in srgb, var(--ul-accent) 50%, transparent);
       }
 
       .ul-switch[aria-checked="true"]::after {
@@ -2376,14 +3350,14 @@
       }
 
       .ul-btn-primary {
-        background: linear-gradient(180deg, #2be26f, var(--ul-accent-deep));
-        border-color: rgba(30, 215, 96, 0.6);
+        background: linear-gradient(180deg, var(--ul-accent-hi), var(--ul-accent-deep));
+        border-color: color-mix(in srgb, var(--ul-accent) 60%, transparent);
         color: #04140a;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 20px -8px rgba(30, 215, 96, 0.55);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 20px -8px color-mix(in srgb, var(--ul-accent) 55%, transparent);
       }
 
       .ul-btn-primary:hover {
-        background: linear-gradient(180deg, #46ea83, #1aae50);
+        background: linear-gradient(180deg, var(--ul-accent-hi), var(--ul-accent));
       }
     `;
     document.head.appendChild(style);
@@ -2402,6 +3376,7 @@
     overlayEl.id = "upgraded-lyrics-overlay";
     overlayEl.innerHTML = `
       <div class="ul-bg-art"></div>
+      <div class="ul-theme-fx"></div>
       <div class="ul-bg-vignette"></div>
       <div id="ul-potato-layer"></div>
       <div class="ul-topbar">
@@ -2421,9 +3396,12 @@
             <div class="ul-track-artist" id="ul-track-artist"></div>
           </div>
           <div class="ul-controls">
+            <button class="ul-ctrl-btn small" id="ul-shuffle-btn" title="Shuffle" aria-label="Shuffle">${spotifyIcon("shuffle")}</button>
             <button class="ul-ctrl-btn" id="ul-prev-btn" title="Previous" aria-label="Previous">${CTRL_ICONS.prev}</button>
             <button class="ul-ctrl-btn play" id="ul-play-btn" title="Play / Pause" aria-label="Play">${CTRL_ICONS.play}</button>
             <button class="ul-ctrl-btn" id="ul-next-btn" title="Next" aria-label="Next">${CTRL_ICONS.next}</button>
+            <button class="ul-ctrl-btn small" id="ul-repeat-btn" title="Repeat" aria-label="Repeat">${spotifyIcon("repeat")}</button>
+            <button class="ul-ctrl-btn small" id="ul-playlist-btn" title="Add to playlist" aria-label="Add to playlist">${CTRL_ICONS.add}</button>
           </div>
           <label class="ul-timing-wrap" title="Positive = earlier, Negative = later">
             <span>Sync</span>
@@ -2585,6 +3563,71 @@
       }, 0);
     });
     updatePlayBtn();
+
+    const shuffleBtn = overlayEl.querySelector("#ul-shuffle-btn");
+    const repeatBtn = overlayEl.querySelector("#ul-repeat-btn");
+    if (!Spicetify.Player.getShuffle) overlayEl.querySelectorAll(".ul-ctrl-btn.small").forEach((b) => (b.style.display = "none")); // UBAR
+    updateModeBtns = () => {
+      const can = Spicetify.Player.data?.restrictions || {}; // Spotify locks both during autoplay
+      const shuffle = !!Spicetify.Player.getShuffle?.();
+      const repeat = Spicetify.Player.getRepeat?.() || 0; // 0 off, 1 all, 2 this song
+      shuffleBtn.classList.toggle("on", shuffle);
+      shuffleBtn.setAttribute("aria-pressed", shuffle);
+      shuffleBtn.disabled = can.canToggleShuffle === false;
+      shuffleBtn.title = shuffleBtn.disabled ? "Spotify doesn't allow shuffle for this queue" : `Shuffle: ${shuffle ? "on" : "off"}`;
+      repeatBtn.classList.toggle("on", repeat > 0);
+      repeatBtn.innerHTML = spotifyIcon(repeat === 2 ? "repeat-once" : "repeat");
+      repeatBtn.disabled = can.canToggleRepeatContext === false && can.canToggleRepeatTrack === false;
+      repeatBtn.title = repeatBtn.disabled ? "Spotify doesn't allow repeat for this queue" : ["Repeat: off", "Repeat: all", "Repeat: this song"][repeat];
+      repeatBtn.setAttribute("aria-label", repeatBtn.title);
+    };
+    shuffleBtn.addEventListener("click", () => Spicetify.Player.toggleShuffle());
+    repeatBtn.addEventListener("click", () => Spicetify.Player.toggleRepeat());
+    Spicetify.Player.origin?._events.addListener("update", () => setTimeout(updateModeBtns, 0));
+    updateModeBtns();
+
+    // Add to playlist: lists the playlists this account may add to.
+    const playlistBtn = overlayEl.querySelector("#ul-playlist-btn");
+    let addedTimer = null;
+    const playlistCover = (uri = "") => uri
+      .replace(/^spotify:image:/, "https://i.scdn.co/image/")
+      .replace(/^spotify:mosaic:(.+)/, (_, ids) => `https://mosaic.scdn.co/300/${ids.replaceAll(":", "")}`);
+    const myPlaylists = async () => {
+      const inFolders = (items) => items.flatMap((i) => (i.type === "folder" ? inFolders(i.items || []) : i));
+      try {
+        const root = await Spicetify.Platform.RootlistAPI.getContents();
+        return inFolders(root.items).filter((i) => i.type === "playlist" && i.canAdd)
+          .map((l) => ({ value: l.uri, label: l.name, cover: `url("${encodeURI(playlistCover(l.images?.[0]?.url))}")` }));
+      } catch (err) {
+        console.warn("[Upgraded Lyrics] Playlists failed to load:", err);
+        return [];
+      }
+    };
+    playlistBtn.after(buildMenu(playlistBtn, myPlaylists, async ({ value: uri, label: name }) => {
+      const song = Spicetify.Player.data?.item?.uri;
+      if (!song) return;
+      let said = `Added to ${name}`;
+      let failed = false;
+      try {
+        const { items } = await Spicetify.Platform.PlaylistAPI.getContents(uri);
+        if (items.some((i) => i.uri === song)) said = `Already in ${name}`;
+        else await Spicetify.Platform.PlaylistAPI.add(uri, [song], { after: "end" });
+      } catch (err) {
+        console.warn("[Upgraded Lyrics] Adding to the playlist failed:", err);
+        said = `Couldn't add to ${name}`;
+        failed = true;
+      }
+      Spicetify.showNotification(said, failed);
+      playlistBtn.title = said;
+      playlistBtn.innerHTML = failed ? CTRL_ICONS.add : CTRL_ICONS.added;
+      playlistBtn.classList.toggle("on", !failed);
+      clearTimeout(addedTimer);
+      addedTimer = setTimeout(() => {
+        playlistBtn.innerHTML = CTRL_ICONS.add;
+        playlistBtn.classList.remove("on");
+        playlistBtn.title = "Add to playlist";
+      }, 2500);
+    }));
 
     const timingSlider = overlayEl.querySelector("#ul-timing-slider");
     const timingVal = overlayEl.querySelector("#ul-timing-val");
@@ -3359,8 +4402,11 @@ function parseTtmlTime(value) {
     // Platform copyright notices (e.g. Tencent Music's)
     if (S("creditNotices") && /著作权|著作權|版权所有|未经.{0,12}许可|歌词贡献/.test(t)) return true;
     // "Song Title - Artist" header built from this track's own title
-    const title = (track?.title || "").toLowerCase().trim();
+    const title = bareTitle(track?.title).toLowerCase().trim();
     if (S("creditTitleLine") && title && lc.includes(title) && /\s[-–—]\s/.test(lc)) return true;
+    // The same header without spaces, as the Chinese sources write it: "Title-Artist"
+    if (S("creditTitleLine") && title && lc.startsWith(title) && /^\s*[-–—]/.test(lc.slice(title.length))
+      && (track.artists || "").toLowerCase().split(", ").some((a) => a && lc.slice(title.length).includes(a))) return true;
     return false;
   }
 
@@ -3428,6 +4474,12 @@ function parseTtmlTime(value) {
       return typeof body === "string" ? body : JSON.stringify(body);
     }
   }
+  // CosmosAsync goes through Spicetify's proxy but hands over JSON only, so binary replies ask the proxy itself.
+  async function proxyBytes(url) {
+    const proxy = localStorage.getItem("spicetify:corsProxyTemplate") ?? "https://cors-proxy.spicetify.app/{url}";
+    const res = await fetch(proxy.replace("{url}", () => url));
+    return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
+  }
   async function directJson(url, headers) {
     const text = await directText(url, headers);
     try {
@@ -3444,6 +4496,21 @@ function parseTtmlTime(value) {
     b = normKey(b);
     return !!a && !!b && (a === b || a.includes(b) || b.includes(a));
   };
+  // The title without "(feat. X)", "(Explicit)", "- Remastered 2011" and the like, which every service writes its own way.
+  const bareTitle = (t) => String(t || "")
+    .replace(/\s*[([（【](?:(?:feat|ft|with|from|explicit|clean)\b|[^)\]）】]*\bremaster)[^)\]）】]*[)\]）】]/gi, "")
+    .replace(/\s+-\s+(?:(?:feat|ft|with|from)\b|.*\bremaster).*$/i, "");
+  // The search results that are this recording, best first. read(song) gives [title, artists, seconds].
+  const sameSongs = (songs, track, read) => songs
+    .map((song) => {
+      const [title, artists, seconds] = read(song);
+      return { song, title, artists, off: track.durationSec && seconds > 0 ? Math.abs(seconds - track.durationSec) : 0 };
+    })
+    .filter((c) => normKey(bareTitle(c.title)) && normKey(bareTitle(c.title)) === normKey(bareTitle(track.title)) &&
+      track.artists.split(",").some((a) => sameText(a, c.artists)) && c.off <= 5)
+    .sort((a, b) => (normKey(b.title) === normKey(track.title)) - (normKey(a.title) === normKey(track.title)) || a.off - b.off)
+    .map((c) => c.song);
+  const songQuery = (track) => `${track.artists} ${bareTitle(track.title)}`;
   const base64Bytes = (s) => Uint8Array.from(atob(s.replace(/\s+/g, "")), (c) => c.charCodeAt(0));
   const utf8 = (bytes) => new TextDecoder().decode(bytes);
 
@@ -3518,6 +4585,78 @@ function parseTtmlTime(value) {
     return rejectPlaceholder(lrcLyrics(text, "LRC.CX"), track);
   }
 
+  // The recording's ISRC from Spotify's own metadata, or null.
+  async function trackIsrc(track) {
+    if (!track.uri?.startsWith("spotify:track:")) return null;
+    try {
+      const hex = Spicetify.URI.idToHex(track.id);
+      const meta = await Spicetify.CosmosAsync.get(`https://spclient.wg.spotify.com/metadata/4/track/${hex}?market=from_token`);
+      return meta?.external_id?.find((x) => x.type === "isrc")?.id || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // lrc.red files Apple-style TTML under each recording's ISRC. It asks browser scripts to name themselves.
+  const LRC_RED_HEADERS = { "X-Client-ID": "UpgradedLyrics/1.0 (+https://github.com/Upgraded-592/Upgraded-Lyrics)" };
+
+  // song.json holds the TTML ("source") and says whether lrc.red's AI timed it ("byModel").
+  function lrcRedLyrics(song, track, aiAllowed) {
+    const parsed = parseTtml(song?.source, "richsync");
+    if (!parsed) return null;
+    const ai = Boolean(song.byModel);
+    return rejectPlaceholder(parsed.lines.some((l) => l.startTimeMs > 0) && (!ai || aiAllowed)
+      ? { ...parsed, ai, provider: ai ? "LRC.RED AI" : "LRC.RED" }
+      : plainLyrics(parsed.lines.map((l) => l.text).join("\n"), "LRC.RED"), track);
+  }
+
+  // The recording's own ISRC, unless the user corrected its name: then it is found by name only.
+  function lrcRedOwnIsrc(track) {
+    const fix = getTrackOverride(track.uri);
+    return fix.title || fix.artist ? null : trackIsrc(track);
+  }
+
+  // Same song under another ISRC (single, album, reissue): same title, artist and length.
+  async function lrcRedMatch(track) {
+    const plainTitle = (t) => normKey(String(t || "").replace(/\s*[([](?:feat|ft|with|from)\b[^)\]]*[)\]]/gi, ""));
+    const title = track.title.replace(/\s*[([](?:feat|ft|with|from)\b[^)\]]*[)\]]/gi, "");
+    const root = await directJson(`https://lrc.red/api/v1?track=${enc(title)}&artist=${enc(track.artists.split(",")[0])}`, LRC_RED_HEADERS);
+    const timing = { word: 2, line: 1 };
+    const [match] = (root?.results || [])
+      .filter((r) => r.isrc && track.durationSec && Math.abs(r.duration - track.durationSec) <= 3 &&
+        plainTitle(r.track_name) === plainTitle(title) &&
+        track.artists.split(",").some((a) => sameText(a, r.artist_name)))
+      .sort((a, b) => (timing[b.timing_type] || 0) - (timing[a.timing_type] || 0) ||
+        Math.abs(a.duration - track.durationSec) - Math.abs(b.duration - track.durationSec));
+    return match?.isrc || null;
+  }
+
+  async function fetchLrcRed(track) {
+    const load = async (isrc) =>
+      lrcRedLyrics(await directJson(`https://lrc.red/s/${enc(isrc)}.song.json`, LRC_RED_HEADERS), track, aiWanted(track.uri));
+    const isrc = await lrcRedOwnIsrc(track);
+    const exact = isrc && await load(isrc);
+    if (exact && exact.type !== "static") return exact;
+    const other = await lrcRedMatch(track);
+    if (!other || other === isrc) return exact;
+    return (await load(other)) || exact;
+  }
+
+  // Apple Music's own lyrics through the community LyricsPlus server (no Apple login needed).
+  async function fetchAppleMusic(track) {
+    const root = await directJson(`https://lyricsplus.binimum.org/v1/ttml/get?title=${enc(track.title)}&artist=${enc(track.artists)}&source=apple`);
+    const parsed = parseTtml(root?.ttml, "richsync");
+    if (!parsed) return null;
+    // Apple marks unsynced lyrics by setting every time to 0.
+    if (!parsed.lines.some((l) => l.startTimeMs > 0)) {
+      return rejectPlaceholder(plainLyrics(parsed.lines.map((l) => l.text).join("\n"), "APPLE MUSIC"), track);
+    }
+    // The server matches on names only, so a remix or live cut can come back: compare lengths.
+    const lengthMs = parseTtmlTime(/<body[^>]*\sdur="([^"]+)"/.exec(root.ttml)?.[1]);
+    if (lengthMs && track.durationSec && Math.abs(lengthMs / 1000 - track.durationSec) > 10) return null;
+    return rejectPlaceholder({ ...parsed, provider: "APPLE MUSIC" }, track);
+  }
+
   async function fetchBetterLyricsTtml(track) {
     // Title + artist only: extra album/duration params make it an uncached query, which needs an API key.
     const text = await directText(`https://api.betterlyrics.org/ttml/getLyrics?s=${enc(track.title)}&a=${enc(track.artists)}`);
@@ -3554,15 +4693,16 @@ function parseTtmlTime(value) {
   const qqCall = (payload) => directJson(`https://u.y.qq.com/cgi-bin/musicu.fcg?data=${enc(JSON.stringify(payload))}`, QQ_HEADERS);
   const qqArtists = (song) => (song.singer || []).map((s) => s.name).join(" ");
 
-  async function qqSearch(query) {
+  async function qqSearch(track) {
     const root = await qqCall({
-      req_1: { module: "music.search.SearchCgiService", method: "DoSearchForQQMusicDesktop", param: { num_per_page: 8, page_num: 1, query, search_type: 0 } },
+      req_1: { module: "music.search.SearchCgiService", method: "DoSearchForQQMusicDesktop", param: { num_per_page: 8, page_num: 1, query: songQuery(track), search_type: 0 } },
     });
     const list = root?.req_1?.data?.body?.song?.list;
     if (list?.length) return list;
-    // The main search is sometimes throttled; the suggestion box still answers.
-    const box = await directJson(`https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=${enc(query)}&format=json`, QQ_HEADERS);
-    const mids = [...new Set((box?.data?.song?.itemlist || []).map((i) => i.mid).filter(Boolean))];
+    // The main search is often throttled; the suggestion box still answers. Some songs need the title first, some the artist.
+    const boxes = await Promise.all([`${bareTitle(track.title)} ${track.artists.split(",")[0]}`, songQuery(track)].map((query) =>
+      directJson(`https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=${enc(query)}&format=json`, QQ_HEADERS).catch(() => null)));
+    const mids = [...new Set(boxes.flatMap((box) => box?.data?.song?.itemlist || []).map((i) => i.mid).filter(Boolean))];
     if (!mids.length) return [];
     const details = await qqCall({
       comm: { ct: "19", cv: "1859", uin: "0" },
@@ -3572,8 +4712,8 @@ function parseTtmlTime(value) {
   }
 
   async function fetchQQ(track) {
-    for (const song of await qqSearch(`${track.artists} ${track.title}`)) {
-      if (!song.mid || normKey(song.name) !== normKey(track.title) || !sameText(qqArtists(song), track.artists)) continue;
+    for (const song of sameSongs(await qqSearch(track), track, (s) => [s.name, qqArtists(s), s.interval])) {
+      if (!song.mid) continue;
       const info = await qqCall({
         comm: { ct: "19", cv: "1873", uin: "0" },
         req: { module: "music.musichallSong.PlayLyricInfo", method: "GetPlayLyricInfo", param: { songMID: song.mid, qrc: 1, qrc_t: 0, trans: 1, roma: 1, crypt: 1 } },
@@ -3777,15 +4917,14 @@ function parseTtmlTime(value) {
   }
 
   async function fetchKugou(track) {
-    const keyword = `${track.artists} ${track.title}`;
-    const search = await directJson(`https://mobileservice.kugou.com/api/v3/search/song?format=json&keyword=${enc(keyword)}&page=1&pagesize=8`);
-    for (const song of search?.data?.info || []) {
-      if (!song.hash || !sameText(song.songname, track.title) || !sameText(song.singername, track.artists)) continue;
-      let duration = Number(song.duration) || 0;
-      if (duration <= 0 && track.durationSec) duration = track.durationSec;
-      if (track.durationSec && duration > 0 && Math.abs(duration - track.durationSec) > 15) continue; // a different recording
+    const keyword = songQuery(track);
+    // mobileservice.kugou.com, the usual search, finds nothing when asked through the proxy.
+    const search = await directJson(`https://songsearch.kugou.com/song_search_v2?keyword=${enc(keyword)}&page=1&pagesize=8&platform=WebFilter&format=json`);
+    for (const song of sameSongs(search?.data?.lists || [], track, (s) => [s.SongName, s.SingerName, s.Duration])) {
+      if (!song.FileHash) continue;
+      const duration = Number(song.Duration) || track.durationSec || 0;
       const found = await directJson(
-        `https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=${enc(keyword)}&duration=${duration * 1000}&hash=${enc(song.hash)}`
+        `https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=${enc(keyword)}&duration=${duration * 1000}&hash=${enc(song.FileHash)}`
       );
       for (const c of found?.candidates || []) {
         if (!c.id || !c.accesskey) continue;
@@ -3810,12 +4949,17 @@ function parseTtmlTime(value) {
   }
 
   // ---- Kuwo ----
-  // Word sync (LRCX) comes from newlyric.kuwo.cn as zlib binary, which a text request mangles; it
-  // works where the host decodes it (UBAR's proxy). Elsewhere it parses to nothing and line sync is used.
+  // Word sync (LRCX) comes from newlyric.kuwo.cn: a text header, then zlib, Base64, XOR with the key, GB18030.
   const KUWO_KEY = "yeelion";
   const kuwoLrcxUrl = (id) => "https://newlyric.kuwo.cn/newlyric.lrc?" +
     btoa(String.fromCharCode(...[...`user=12345,web,web,web&requester=localhost&req=1&rid=MUSIC_${id}&lrcx=1`]
       .map((c, i) => c.charCodeAt(0) ^ KUWO_KEY.charCodeAt(i % KUWO_KEY.length)))); // raw: escaped Base64 is refused
+  async function fetchKuwoLrcx(id) {
+    const bytes = await proxyBytes(kuwoLrcxUrl(id));
+    const at = bytes ? bytes.findIndex((b, i) => b === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10) : -1;
+    const packed = at < 0 ? null : await inflateText(bytes.subarray(at + 4));
+    return packed && new TextDecoder("gb18030").decode(base64Bytes(packed).map((b, i) => b ^ KUWO_KEY.charCodeAt(i % KUWO_KEY.length)));
+  }
   // [kuwo:<octal>] gives k1,k2; a word <a,b> starts (a+b)/2k1 ms into its line and lasts |a-b|/2k2 ms.
   function parseKuwoLrcx(text) {
     const key = /\[kuwo:([0-7]+)\]/.exec(text || "");
@@ -3844,22 +4988,18 @@ function parseTtmlTime(value) {
     }
     return words;
   }
-  const KUWO_CUT = /伴奏|片段|现场|翻唱|铃声|DJ版|试听/;
   const kuwoText = (s) => String(s || "").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").trim();
   async function fetchKuwo(track) {
     const q = new URLSearchParams({
       vipver: "1", client: "kt", ft: "music", cluster: "0", strategy: "2012", encoding: "utf8", rformat: "json",
-      mobi: "1", issubtitle: "1", show_copyright_off: "1", pn: "0", rn: "8", all: `${track.artists} ${track.title}`,
+      mobi: "1", issubtitle: "1", show_copyright_off: "1", pn: "0", rn: "8", all: songQuery(track),
     });
     const search = await directJson(`https://www.kuwo.cn/search/searchMusicBykeyWord?${q}`);
-    const songs = (search?.abslist || []).filter((s) => {
-      const title = kuwoText(s.SONGNAME || s.NAME);
-      return normKey(title) === normKey(track.title) && sameText(kuwoText(s.ARTIST), track.artists) && !(KUWO_CUT.test(title) && !KUWO_CUT.test(track.title));
-    });
+    const songs = sameSongs(search?.abslist || [], track, (s) => [kuwoText(s.SONGNAME || s.NAME), kuwoText(s.ARTIST), Number(s.DURATION)]);
     for (const song of songs.slice(0, 3)) {
       const id = String(song.MUSICRID || song.DC_TARGETID || "").replace(/^MUSIC_/i, "");
       if (!id) continue;
-      const words = parseKuwoLrcx(await directText(kuwoLrcxUrl(id)).catch(() => null));
+      const words = parseKuwoLrcx(await fetchKuwoLrcx(id).catch(() => null) || await directText(kuwoLrcxUrl(id)).catch(() => null)); // the second is for UBAR, whose proxy decodes it
       if (words.length) return rejectPlaceholder(karaokeToLyrics({ words, isWordSynced: true }, "KUWO"), track);
       const data = await directJson(`https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${enc(id)}&httpsStatus=1`);
       const lines = (data?.data?.lrclist || [])
@@ -3871,16 +5011,296 @@ function parseTtmlTime(value) {
   }
   // ---- direct sources (end) ----
 
+  // ---- AI sync: lrc.red times the words. By hand only, Composer's aligner can do it here with audio from
+  // Composer Bridge (Aligner/), or AiSync/helper.py by listening ----
+  const AI_URL = "http://127.0.0.1:4877";
+  const AI_PROVIDER = "AI SYNC";
+  const AI_MANUAL_KEY = "upgraded-lyrics:AI_MANUAL"; // songs synced by hand: AI timing wins there
+  const aiManualUris = () => {
+    try {
+      const uris = JSON.parse(localStorage.getItem(AI_MANUAL_KEY));
+      return Array.isArray(uris) ? uris : [];
+    } catch (_) {
+      return [];
+    }
+  };
+
+  // AI timing is only ever shown when the user asked for it.
+  const aiWanted = (uri) => S("aiSync") || aiManualUris().includes(uri);
+
+  // lrc.red's AI keeps its result, so later plays get it from fetchLrcRed.
+  let lrcRedAiPausedUntil = 0;
+  async function lrcRedAiSync(track) {
+    let tried = null;
+    for (const find of [lrcRedOwnIsrc, lrcRedMatch]) {
+      const isrc = await find(track);
+      if (!isrc || isrc === tried) continue;
+      tried = isrc;
+      try {
+        // No headers: this address refuses requests that need a CORS preflight.
+        const res = await fetch(`https://lrc.red/s/${enc(isrc)}/sync`, { method: "POST", signal: AbortSignal.timeout(60000) });
+        if (res.ok) {
+          const lyrics = lrcRedLyrics(await res.json(), track, true);
+          if (lyrics?.type === "syllable") return cleanLyrics(lyrics, track);
+        } else if (res.status === 429 || res.status >= 500) throw new Error(`HTTP ${res.status}`);
+      } catch (err) {
+        console.warn("[Upgraded Lyrics] lrc.red AI sync failed:", err);
+        lrcRedAiPausedUntil = Date.now() + 10 * 60000; // down or busy: automatic mode leaves it alone for a while
+        return null;
+      }
+    }
+    return null;
+  }
+  function showAiSync(track, lyrics) {
+    sourceResults.get(track.uri)?.push(lyrics);
+    if (track.uri === currentTrackUri) pickLyricsSource(lyrics);
+  }
+
+  // null when the helper isn't running.
+  async function aiCall(path, body, limitMs = 4000) {
+    try {
+      const res = await fetch(AI_URL + path, {
+        signal: AbortSignal.timeout(limitMs),
+        ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+      });
+      return res.ok ? await res.json() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Songs timed here are kept in the browser's cache storage; localStorage is too small for them.
+  const AI_CACHE = "upgraded-lyrics-ai-sync";
+  const aiCacheKey = (uri) => `https://upgraded-lyrics.invalid/${enc(uri)}`;
+
+  async function fetchAiSync(track) {
+    const kept = await (await caches.open(AI_CACHE)).match(aiCacheKey(track.uri));
+    const saved = kept ? await kept.json() : await aiCall(`/song?uri=${enc(track.uri)}`);
+    return saved?.lines?.length ? { type: "syllable", lines: saved.lines, ai: true, provider: AI_PROVIDER } : null;
+  }
+
+  // Plain text per line; backing vocals go as their own line right after it.
+  function aiLines(lyrics) {
+    const textOf = (part) => part.words?.length
+      ? part.words.map((w) => w.text + (w.isPartOfWord ? "" : " ")).join("").trim()
+      : part.text || "";
+    return lyrics.lines.flatMap((l) => [
+      { text: textOf(l), singer: l.singer },
+      ...(l.bg ? [{ text: textOf(l.bg), bg: true }] : []),
+    ]);
+  }
+
+  // The helper has to listen from 0:00, before the sources have answered.
+  // finishAutoAiSync drops the sound again if one of them has word timing.
+  let aiRecordRequest = null; // the lyrics must not reach the helper before the song does
+  function startAutoAiSync(track) {
+    if (!S("aiSync") || Spicetify.Player.getProgress() > 5000) return;
+    if (localStorage.getItem(TRACK_TTML_PREFIX + track.uri)) return;
+    aiRecordRequest = aiCall("/record", { uri: track.uri, title: track.origTitle });
+  }
+  async function finishAutoAiSync(track, lyrics) {
+    if (!S("aiSync")) return;
+    await aiRecordRequest;
+    if (lyrics?.lines?.length && lyrics.type !== "syllable") {
+      const synced = Date.now() > lrcRedAiPausedUntil && await lrcRedAiSync(track);
+      if (!synced) {
+        aiCall("/lines", { uri: track.uri, lines: aiLines(lyrics) });
+        return;
+      }
+      if (currentLyrics?.type !== "syllable") showAiSync(track, synced);
+    }
+    aiCall("/cancel", { uri: track.uri });
+  }
+
+  const BRIDGE_URL = "http://localhost:7777";
+  const ALIGNER_URL = "https://cdn.jsdelivr.net/gh/Upgraded-592/Upgraded-Lyrics@main/upgraded-lyrics-aligner.js";
+  const AI_MODEL_URL = "https://huggingface.co/Upgraded592/upgraded-lyrics-aligner/resolve/353dd232670fadef4e87d642b564c3d379f8faa8"; // the two files named in Aligner/models.ts
+  let aiJob = null; // { uri, text } while a song is being timed here
+  let aiNote = null; // { uri, text, sound }: how the last Sync ended. sound: a video of another length that the user may still use
+
+  const decodeSound = async (blob) => new OfflineAudioContext(2, 1, 48000).decodeAudioData(await blob.arrayBuffer());
+
+  // The helper times a song on the graphics card (CUDA) in seconds. Returns lines, or null when it can't.
+  async function alignWithHelper(lyrics, decoded) {
+    const left = decoded.getChannelData(0);
+    const right = decoded.getChannelData(decoded.numberOfChannels > 1 ? 1 : 0);
+    const samples = new Int16Array(left.length * 2);
+    for (let i = 0; i < left.length; i++) {
+      samples[2 * i] = Math.max(-1, Math.min(1, left[i])) * 32767;
+      samples[2 * i + 1] = Math.max(-1, Math.min(1, right[i])) * 32767;
+    }
+    const res = await fetch(`${AI_URL}/align`, {
+      method: "POST",
+      body: new Blob([JSON.stringify({ lines: aiLines(lyrics) }), "\n", samples]),
+      signal: AbortSignal.timeout(6 * 60000),
+    }).catch(() => null);
+    const reply = res?.ok ? await res.json() : null;
+    if (!reply?.lines) console.warn("[Upgraded Lyrics] The AI sync helper failed:", reply?.error || res?.status || "no answer");
+    return reply?.lines || null;
+  }
+
+  // U+0900 to U+0972 in Latin letters, because the aligner can't read Devanagari; helper.py has the same list.
+  const DEVANAGARI = (",n,n,,a,a,a,i,i,u,u,ri,l,e,e,e,ai,o,o,o,au,k,kh,g,gh,ng,ch,chh,j,jh,ny,t,th,d,dh,n,t,th,d,dh,n,n,p,ph,b,bh,m,y,r,r,l,l,l,v,sh,sh,s,h,"
+    + "e,o,,,a,i,i,u,u,ri,ri,e,e,e,ai,o,o,o,au,,e,au,om,,,,,e,u,u,k,kh,g,z,d,dh,f,y,ri,l,l,l,।,॥,0,1,2,3,4,5,6,7,8,9,,,a").split(",");
+  const latin = (text) => text
+    // A consonant ends in "a" before another letter, or as a word of its own.
+    .replace(/[\u0915-\u0939\u0958-\u095f]\u093c?(?:(?=[\u0900-\u0939\u0958-\u0963])|(?<![\u0900-\u0963].)(?![\u0900-\u0963]))/g, "$&\u0905")
+    .replace(/([\u0900-\u0972])[\u200c\u200d]?/g, (_, c) => DEVANAGARI[c.charCodeAt(0) - 0x900])
+    .replaceAll("|", "।"); // often typed for it, but the aligner splits words at |
+
+  // Times the words on this computer. Returns the lyrics, or { text, sound } for aiNote when it can't.
+  // sound: a video of another length that the user already agreed to use.
+  async function alignHere(track, link, sound, report) {
+    const helper = await aiCall("/status"); // it needs only the words, not when each line starts
+    // What is on screen, unless that is AI timing already; then the best other source.
+    const usable = [currentLyrics, ...(sourceResults.get(track.uri) || [])]
+      .filter((l) => l && !l.ai && l.lines?.length && (helper || l.type !== "static"));
+    const timed = usable.find((l) => l === currentLyrics) || usable.find((l) => l.type === "syllable")
+      || usable.find((l) => l.type === "line") || usable[0];
+    if (!timed || !track.durationSec) return { text: "AI sync needs lyrics with line timing, and no source has them for this song." };
+    const bridge = await fetch(`${BRIDGE_URL}/health`, { signal: AbortSignal.timeout(4000) }).catch(() => null);
+    if (!bridge?.ok) return { text: "Start Composer Bridge, and add https://xpui.app.spotify.com to its allowed origins." };
+    const pasted = link.match(/(?:[?&]v=|youtu\.be\/)([\w-]{11})(?![\w-])/)?.[1];
+    if (link && !pasted) return { text: "That isn't a YouTube link to a song." };
+    const unisonVideo = () => (sourceResults.get(track.uri) || []).find((l) => l.unisonAttribution?.videoId)?.unisonAttribution.videoId;
+    const search = async () => {
+      report("Finding the song on YouTube Music...");
+      // YouTube gives web pages no search results, so the helper searches.
+      return (await aiCall("/find", { title: track.title, artists: track.artists, seconds: track.durationSec }, 20000))?.videoId;
+    };
+    try {
+      let decoded = sound && await decodeSound(sound);
+      if (!sound) {
+        let problem = "Paste this song's YouTube or YouTube Music link in the box, then press Sync again.";
+        let off = 0;
+        for (const pick of pasted ? [() => pasted] : [unisonVideo, search]) {
+          const videoId = await pick();
+          if (!videoId) continue;
+          report("Getting the audio...");
+          const audio = await fetch(`${BRIDGE_URL}/audio/${enc(videoId)}`, { signal: AbortSignal.timeout(180000) });
+          if (!audio.ok) {
+            sound = null; // a video of another length is no use when the right one exists
+            problem = "Composer Bridge couldn't get this song's audio from YouTube. Try again in a moment.";
+            continue;
+          }
+          sound = await audio.blob();
+          decoded = await decodeSound(sound);
+          off = decoded.duration - track.durationSec;
+          if (Math.abs(off) <= 3) break;
+        }
+        if (!sound) return { text: problem };
+        if (Math.abs(off) > 3) {
+          return {
+            text: `This video is ${Math.round(Math.abs(off))} s ${off > 0 ? "longer" : "shorter"} than the song on Spotify, so the timing may be off. `
+              + `Use it anyway, or ${pasted ? "clear the link to search for the exact song" : "paste another link"}.`,
+            sound,
+          };
+        }
+      }
+      report("Timing the words...");
+      const made = helper && await alignWithHelper(timed, decoded);
+      if (made) return { type: "syllable", ai: true, provider: AI_PROVIDER, lines: made };
+      if (timed.type === "static") return { text: "The AI couldn't match these lyrics to the song." };
+      const { alignSong } = await import(ALIGNER_URL);
+      const lines = timed.lines.map((l) => ({
+        text: l.words?.length ? l.words.map((w) => w.text + (w.isPartOfWord ? "" : " ")).join("").trim() : l.text || "",
+        begin: l.startTimeMs / 1000,
+        end: (l.endTimeMs ?? l.startTimeMs) / 1000,
+      }));
+      const words = await alignSong(sound, lines.map((l) => ({ ...l, text: latin(l.text) })), {
+        modelBase: AI_MODEL_URL,
+        duration: decoded.duration, // compared with the song's length above
+        signal: AbortSignal.timeout(20 * 60000),
+        onProgress: (stage, done, total) => report(stage === "download"
+          ? `Loading the AI model: ${Math.round((100 * done) / total)}% (420 MB, downloaded once)`
+          : `Timing the words: line ${done} of ${total}`),
+      });
+      const sung = lines.filter((l) => l.text).length;
+      if (words.filter(Boolean).length < sung * 0.7) return { text: "The AI couldn't match these lyrics to the song." };
+      return {
+        type: "syllable",
+        ai: true,
+        provider: AI_PROVIDER,
+        lines: timed.lines.map((l, i) => {
+          if (!words[i]) return l;
+          const ms = (seconds) => Math.round(seconds * 1000);
+          let timedWords = words[i].map((w) => ({
+            text: w.text, startTimeMs: ms(w.begin), endTimeMs: ms(w.end), isPartOfWord: w.joinsNext,
+          }));
+          if (latin(lines[i].text) !== lines[i].text) { // back to the real words
+            const real = lines[i].text.match(/\S+/g);
+            timedWords = mergeSyllables(timedWords);
+            if (timedWords.length !== real.length) return l;
+            timedWords.forEach((w, k) => { w.text = real[k]; });
+          }
+          return { ...l, words: timedWords, startTimeMs: timedWords[0].startTimeMs, endTimeMs: timedWords.at(-1).endTimeMs };
+        }),
+      };
+    } catch (err) {
+      console.warn("[Upgraded Lyrics] AI sync on this computer failed:", err);
+      return { text: "AI sync failed on this computer. Try again later." };
+    }
+  }
+
+  // Never plays or records the song. The outcome goes to aiNote.
+  async function startManualAiSync(link = "") {
+    if (aiJob) return;
+    const uri = currentTrackUri;
+    const track = getTrackInfo();
+    const agreed = aiNote?.uri === uri ? aiNote.sound : null;
+    aiJob = { uri, text: "Timing the words. This can take a few minutes..." };
+    aiNote = null;
+    try {
+      if (!track || track.uri !== uri || !currentLyrics?.lines?.length) {
+        aiNote = { uri, text: "This song has no lyrics to sync yet." };
+      } else if (localStorage.getItem(TRACK_TTML_PREFIX + uri)) {
+        aiNote = { uri, text: "This song uses your own TTML file. Remove it first, under Edit song." };
+      } else {
+        const synced = !agreed && await lrcRedAiSync(track);
+        const made = synced || await alignHere(track, link, agreed, (text) => { aiJob.text = text; });
+        if (made.lines) {
+          if (!synced) await (await caches.open(AI_CACHE)).put(aiCacheKey(uri), new Response(JSON.stringify({ lines: made.lines })));
+          localStorage.setItem(AI_MANUAL_KEY, JSON.stringify([...new Set([...aiManualUris(), uri])]));
+          aiCall("/cancel", { uri }); // automatic AI sync needn't listen any more
+          showAiSync(track, made);
+        }
+        aiNote = { uri, text: made.text || "Done.", sound: made.sound };
+      }
+    } finally {
+      aiJob = null;
+    }
+  }
+
+  async function removeAiSync() {
+    const uri = currentTrackUri;
+    aiNote = null;
+    await (await caches.open(AI_CACHE)).delete(aiCacheKey(uri));
+    await aiCall("/delete", { uri });
+    localStorage.setItem(AI_MANUAL_KEY, JSON.stringify(aiManualUris().filter((u) => u !== uri)));
+    lyricsCache.delete(uri);
+    sourceResults.delete(uri);
+    if (uri !== currentTrackUri) return;
+    currentTrackUri = null;
+    loadCurrentTrackLyrics();
+  }
+
+
+  function cleanLyrics(raw, track) {
+    const cleaned = S("stripCredits") ? stripCredits(raw, track) : raw;
+    return S("removeChinese") ? removeChineseLines(cleaned) : cleaned;
+  }
 
   async function fetchLyricsForTrack(track, onUpdate) {
     const own = parseTtml(localStorage.getItem(TRACK_TTML_PREFIX + track.uri), "richsync");
     if (own?.lines?.length) return { ...own, provider: "MY TTML" }; // the user's file beats every source
     const rank = { syllable: 3, line: 2, static: 1 };
-    // Tie order for equal sync types: Unison (community lyrics), Spicy Lyrics,
+    // Tie order for equal sync types: Unison (community lyrics), Spicy Lyrics, lrc.red, Apple Music,
     // the Chinese word-sync services, then the line-sync mirrors.
     const providers = [
       ["unison", fetchUnisonLyrics],
       ["spicy", fetchSpicyLyrics],
+      ["lrcred", fetchLrcRed],
+      ["apple", fetchAppleMusic],
       ["qq", fetchQQ],
       ["kugou", fetchKugou],
       ["kuwo", fetchKuwo],
@@ -3893,8 +5313,11 @@ function parseTtmlTime(value) {
       ["lrclib", fetchLrclib],
       ["ovh", fetchLyricsOvh],
     ].filter(([id]) => S(`src_${id}`)).map(([, fetchProvider]) => fetchProvider);
+    if (aiWanted(track.uri)) providers.push(fetchAiSync);
+    const manualAi = aiManualUris().includes(track.uri);
     // Better sync type always wins; on a tie, the earlier provider wins.
-    const score = (lyrics, order) => (rank[lyrics.type] || 0) * 10 - order;
+    // AI timing sits between line and word sync, or on top if the user synced this song by hand.
+    const score = (lyrics, order) => (lyrics.ai ? (manualAi ? 4 : 2.5) : rank[lyrics.type] || 0) * 100 - order;
 
     let best = null;
     let bestScore = -Infinity;
@@ -3908,8 +5331,7 @@ function parseTtmlTime(value) {
     // A failed provider (offline server, missing key, no match) is just skipped.
     await Promise.allSettled(providers.map(async (fetchProvider, order) => {
       const raw = await fetchWithLimit(fetchProvider);
-      const cleaned = S("stripCredits") ? stripCredits(raw, track) : raw;
-      const lyrics = S("removeChinese") ? removeChineseLines(cleaned) : cleaned;
+      const lyrics = cleanLyrics(raw, track);
       if (!lyrics?.lines?.length) return;
       found.push(lyrics);
       const s = score(lyrics, order);
@@ -4023,6 +5445,8 @@ function parseTtmlTime(value) {
     return found;
   }
 
+  const letterSplitter = new Intl.Segmenter(); // keeps Devanagari vowel signs on their letter
+
   // Builds one span per syllable (with letter-wave and fill/lift animations) into container.
   function appendWordSpans(container, words, titleSyllables) {
     words.forEach((w, wIdx) => {
@@ -4037,7 +5461,7 @@ function parseTtmlTime(value) {
       const isHeld = S("letterWave") && dur >= S("heldMinMs") && w.text.trim().length > 1;
       if (motion && (isHeld || (S("titleDance") && titleSyllables.has(wIdx)))) {
         span.classList.add("held");
-        const letters = Array.from(w.text);
+        const letters = Array.from(letterSplitter.segment(w.text), (s) => s.segment);
 			const count = letters.length;
         for (let li = 0; li < count; li++) {
           const ch = letters[li];
@@ -4171,6 +5595,17 @@ function parseTtmlTime(value) {
       scrollEl.appendChild(lineEl);
     });
 
+    // lrc.red asks for a link wherever its lyrics are shown.
+    if (currentLyrics.provider?.startsWith("LRC.RED")) {
+      const credit = document.createElement("div");
+      credit.className = "ul-unison-credit";
+      credit.style.cssText = "padding:18px 12px 24px;text-align:center;font-size:11px;opacity:.65;line-height:1.6;";
+      const link = Object.assign(document.createElement("a"), { textContent: "Lyrics from lrc.red", href: "https://lrc.red", target: "_blank", rel: "noopener noreferrer" });
+      link.style.cssText = "color:inherit;text-decoration:underline;";
+      credit.appendChild(link);
+      scrollEl.appendChild(credit);
+    }
+
     // Unison requires visible, clickable credit for both the database and submitter.
     if (currentLyrics.unisonAttribution) {
       const credit = document.createElement("div");
@@ -4228,6 +5663,7 @@ function parseTtmlTime(value) {
       lastSyncFrame = now;
     }
     updateBeatReaction(getSmoothProgressMs());
+    themeFrame?.(getSmoothProgressMs());
 
     if (currentLyrics && currentLyrics.type !== "static") {
       const lines = currentLyrics.lines;
@@ -4374,6 +5810,7 @@ function parseTtmlTime(value) {
       return;
     }
     loadAudioEnvelope(track.uri); // async; dots breathe until it arrives
+    startAutoAiSync(track);
 
     currentTrackUri = track.uri;
     songOffsetMs = getTrackOverride(track.uri).offsetMs || 0;
@@ -4391,6 +5828,7 @@ function parseTtmlTime(value) {
     bgArtEl.style.backgroundImage = track.cover ? `url("${track.cover}")` : "";
 
     updatePotatoes(track);
+    tintFromCover(track);
 
     const cachedLyrics = lyricsCache.get(track.uri);
 
@@ -4402,6 +5840,7 @@ function parseTtmlTime(value) {
       isLoading = false;
       lastError = null;
       renderLyrics();
+      finishAutoAiSync(track, cachedLyrics);
       return;
     }
 
@@ -4424,8 +5863,11 @@ function parseTtmlTime(value) {
     };
 
     try {
-      showLyrics(await (pending || fetchLyricsForTrack(track, showLyrics)));
+      const lyrics = await (pending || fetchLyricsForTrack(track, showLyrics));
+      showLyrics(lyrics);
+      finishAutoAiSync(track, lyrics);
     } catch (err) {
+      finishAutoAiSync(track, null);
       if (requestId !== lyricsRequestId) return;
       lastError = err?.message || "UNKNOWN_ERROR";
       isLoading = false;
@@ -4468,9 +5910,11 @@ function parseTtmlTime(value) {
   if (localStorage.getItem(WINDOW_BUTTONS_HIDDEN_KEY)) setWindowButtons(true);
   window.addEventListener("beforeunload", () => isOpen && setWindowButtons(true));
 
+  let updateModeBtns = null; // set in createUI
   function openOverlay() {
     isOpen = true;
     overlayEl.classList.add("open");
+    updateModeBtns();
     if (S("hideWindowButtons")) setWindowButtons(false);
     loadCurrentTrackLyrics();
     cancelAnimationFrame(rafId);

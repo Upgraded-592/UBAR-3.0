@@ -44,7 +44,7 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
     {
         "api.amll.dev", "api.betterlyrics.org", "unison.betterlyrics.org", "api.lrc.cx", "api.lyrics.ovh",
         "api.spicylyrics.org", "lrclib.net", "c.y.qq.com", "u.y.qq.com", "y.qq.com",
-        "krcs.kugou.com", "lyrics.kugou.com", "mobileservice.kugou.com", "m.kuwo.cn", "www.kuwo.cn", "newlyric.kuwo.cn",
+        "krcs.kugou.com", "lyrics.kugou.com", "songsearch.kugou.com", "m.kuwo.cn", "www.kuwo.cn", "newlyric.kuwo.cn",
     };
     private const int ProxyMaxBytes = 4 * 1024 * 1024;
     private static readonly HttpClient ProxyHttp = new(new SocketsHttpHandler

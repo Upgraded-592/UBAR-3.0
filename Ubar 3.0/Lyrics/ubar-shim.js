@@ -10,6 +10,10 @@
   // The extension's "C# server" source: UBAR answers /lyrics itself on this origin.
   localStorage.setItem("upgraded-lyrics:API_BASE_URL", `${location.origin}/v1`);
 
+  // Keeps the extension off Spicetify's public CORS proxy: without a {url} placeholder this answers 403,
+  // and the extension then uses CosmosAsync below.
+  localStorage.setItem("spicetify:corsProxyTemplate", `${location.origin}/proxy`);
+
   const Player = {
     data: null,
     // The media session reports a position plus when it was taken; extrapolate while playing.
