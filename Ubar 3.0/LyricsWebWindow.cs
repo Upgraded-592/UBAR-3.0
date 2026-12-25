@@ -27,7 +27,7 @@ namespace Ubar3;
 /// </summary>
 public sealed class LyricsWebWindow : Window, IMusicFlyout
 {
-    private const string Origin = "https://ubar.lyrics";
+    private const string Origin = "https://ubar.upgraded592"; // not a website: UBAR answers it itself
     private static readonly string ContentFolder = Path.Combine(AppContext.BaseDirectory, "Lyrics");
 
     // Only these files are served; nothing else on disk is reachable from the page.
@@ -168,7 +168,12 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
 #endif
             core.Settings.IsStatusBarEnabled = false;
             core.AddWebResourceRequestedFilter($"{Origin}/*", CoreWebView2WebResourceContext.All);
+            core.AddWebResourceRequestedFilter($"{LyricsOriginMove.OldOrigin}/*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += OnWebResourceRequested;
+            try { await LyricsOriginMove.PrepareAsync(core, dataFolder, Origin); }
+            catch (Exception ex) { Logger.Log($"[LyricsWeb] Saved lyrics data not moved, will retry: {ex.Message}"); }
+            if (_isClosed)
+                return;
             core.WebMessageReceived += OnWebMessageReceived;
             // Links in the player (Unison song/curator pages) open in the browser, never in here.
             core.NavigationStarting += (_, e) =>
