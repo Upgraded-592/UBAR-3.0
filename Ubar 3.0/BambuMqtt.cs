@@ -10,7 +10,8 @@ namespace Ubar3;
 /// <summary>Snapshot of a Bambu printer's print state (fields from the "print" report).</summary>
 public sealed record BambuStatus(
     bool Online, string State, int Percent, int RemainingMinutes,
-    double Nozzle, double Bed, string Job, string? Error, FilamentSlot[]? Filament = null);
+    double Nozzle, double Bed, string Job, string? Error, FilamentSlot[]? Filament = null,
+    int Stage = 0, int Layer = 0);
 
 /// <summary>
 /// Read-only client for a Bambu printer's LAN MQTT broker (TLS, port 8883, user "bblp",
@@ -138,7 +139,9 @@ public sealed class BambuMqtt : IDisposable
             Bed: Num("bed_temper"),
             Job: Str("subtask_name") ?? "",
             Error: Num("print_error") is var e && e != 0 ? $"error {e:0}" : null,
-            Filament: _filament.Slots));
+            Filament: _filament.Slots,
+            Stage: (int)Num("stg_cur"),
+            Layer: (int)Num("layer_num")));
     }
 
     private string? Str(string k) => _print.TryGetValue(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

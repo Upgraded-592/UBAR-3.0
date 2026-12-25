@@ -132,7 +132,10 @@ public sealed class BambuModule : IUbarModule
                     new SolidColorBrush(Microsoft.UI.Colors.OrangeRed));
                 break;
             case "RUNNING" or "PREPARE":
-                Show($"{st.Percent}% · {FormatMinutes(st.RemainingMinutes)}", $"Printing {st.Percent}%, {FormatMinutes(st.RemainingMinutes)} left{job}\n{temps}{err}", Primary);
+                var (phase, step) = BambuStage.Describe(st.State, st.Stage, st.Layer);
+                string progress = $"{st.Percent}% · {FormatMinutes(st.RemainingMinutes)}";
+                Show(phase == "Printing" ? $"Printing {progress}{(step == null ? "" : $" · {step}")}" : step == null ? phase : $"{phase} · {step}",
+                    $"{phase}{(step == null ? "" : $": {step}")}\n{st.Percent}%, {FormatMinutes(st.RemainingMinutes)} left{job}\n{temps}{err}", Primary);
                 break;
             case "PAUSE":
                 Show($"Paused {st.Percent}%", $"Paused at {st.Percent}%{job}\n{temps}{err}", new SolidColorBrush(Microsoft.UI.Colors.Orange));
