@@ -295,7 +295,7 @@ public sealed partial class SettingsWindow
         var player = InfoRow(page, "Player", "Needs the Microsoft Edge WebView2 runtime. Without it the music flyout uses the basic lyrics view.");
         _syncs.Add(() => player.Text = LyricsWebWindow.IsAvailable() ? "Available" : "Not available: WebView2 runtime missing");
         InfoRow(page, "Player settings",
-            "About 120 options (fonts, glow, timing, sources, dots, background) live in the player itself: open the music flyout and "
+            "Over 150 settings (fonts, glow, timing, sources, dots, background) live in the player itself: open the music flyout and "
             + "choose Settings at the top right. Export and import for them are on the same panel.").Text = "In the music flyout";
         var spicy = InfoRow(page, "Spicy Lyrics API key", "Set it in the SPICY_LYRICS_API_KEY environment variable. The key itself is never shown here.");
         _syncs.Add(() => spicy.Text = HasValue("SPICY_LYRICS_API_KEY") ? "Set" : "Not set: Spicy Lyrics is skipped");
