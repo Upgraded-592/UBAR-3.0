@@ -201,13 +201,7 @@ public sealed partial class SettingsWindow : Window
         Grid.SetColumn(gripper, 0);
         grid.Children.Add(gripper);
 
-        var moduleGlyph = string.IsNullOrEmpty(slot.Module.Glyph) ? "\uE700" : slot.Module.Glyph;
-        var glyph = new FontIcon
-        {
-            Glyph = moduleGlyph,
-            FontFamily = ModuleGlyphFont.For(moduleGlyph),
-            FontSize = 16,
-        };
+        var glyph = new Viewbox { Width = 16, Height = 16, Child = slot.Module.CreateIcon() };
         Grid.SetColumn(glyph, 1);
         grid.Children.Add(glyph);
 

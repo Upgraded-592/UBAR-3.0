@@ -30,6 +30,15 @@ internal static class AudioDevices
         return dev.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out object o) == 0 ? o as IAudioMeterInformation : null;
     }
 
+    /// <summary>Audio stream of the default output, not started yet.</summary>
+    public static IAudioClient? GetClient(Flow flow)
+    {
+        var dev = GetDefault(flow);
+        if (dev == null) return null;
+        var iid = typeof(IAudioClient).GUID;
+        return dev.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out object o) == 0 ? o as IAudioClient : null;
+    }
+
     public static string? GetDefaultId(Flow flow) =>
         GetDefault(flow) is { } d && d.GetId(out string id) == 0 ? id : null;
 

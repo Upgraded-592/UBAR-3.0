@@ -23,11 +23,11 @@ namespace Ubar3;
 /// Music flyout that hosts the Upgraded Lyrics player (Lyrics\upgraded-lyrics.js, a Spicetify
 /// extension) in WebView2. Lyrics\ubar-shim.js stands in for the Spicetify APIs; this class feeds
 /// it from the Windows media session, runs its player commands, answers its "C# server" lyrics
-/// requests with UBAR's own LyricsProviderManager, and streams the output loudness for the beat pulse.
+/// requests with UBAR's own LyricsProviderManager, and streams the output's loudness and notes for the music reactions.
 /// </summary>
 public sealed class LyricsWebWindow : Window, IMusicFlyout
 {
-    private const string Origin = "https://ubar.lyrics";
+    private const string Origin = "https://ubar.upgraded592"; // not a website: UBAR answers it itself
     private static readonly string ContentFolder = Path.Combine(AppContext.BaseDirectory, "Lyrics");
 
     // Only these files are served; nothing else on disk is reachable from the page.
@@ -44,7 +44,7 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
     {
         "api.amll.dev", "api.betterlyrics.org", "unison.betterlyrics.org", "api.lrc.cx", "api.lyrics.ovh",
         "api.spicylyrics.org", "lrclib.net", "c.y.qq.com", "u.y.qq.com", "y.qq.com",
-        "krcs.kugou.com", "lyrics.kugou.com", "mobileservice.kugou.com", "m.kuwo.cn", "www.kuwo.cn", "newlyric.kuwo.cn",
+        "krcs.kugou.com", "lyrics.kugou.com", "songsearch.kugou.com", "m.kuwo.cn", "www.kuwo.cn", "newlyric.kuwo.cn",
     };
     private const int ProxyMaxBytes = 4 * 1024 * 1024;
     private static readonly HttpClient ProxyHttp = new(new SocketsHttpHandler
@@ -60,6 +60,7 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
     private CoreWebView2Environment? _env;
     private GlobalSystemMediaTransportControlsSession? _session;
     private IAudioMeterInformation? _meter;
+    private MusicNotes? _notes;
     private DispatcherQueueTimer? _meterTimer;
     private DispatcherQueueTimer? _metadataDebounce;
     private bool _ready;
@@ -102,6 +103,9 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
 
         try { _meter = AudioDevices.GetMeter(AudioDevices.Flow.Render); }
         catch (Exception ex) { Logger.Log($"[LyricsWeb] No output meter: {ex.Message}"); }
+
+        try { _notes = new MusicNotes(); }
+        catch (Exception ex) { Logger.Log($"[LyricsWeb] Can't hear the notes: {ex.Message}"); } // the loudness still works
 
         var queue = DispatcherQueue.GetForCurrentThread();
         _metadataDebounce = queue.CreateTimer();
@@ -168,7 +172,12 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
 #endif
             core.Settings.IsStatusBarEnabled = false;
             core.AddWebResourceRequestedFilter($"{Origin}/*", CoreWebView2WebResourceContext.All);
+            core.AddWebResourceRequestedFilter($"{LyricsOriginMove.OldOrigin}/*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += OnWebResourceRequested;
+            try { await LyricsOriginMove.PrepareAsync(core, dataFolder, Origin); }
+            catch (Exception ex) { Logger.Log($"[LyricsWeb] Saved lyrics data not moved, will retry: {ex.Message}"); }
+            if (_isClosed)
+                return;
             core.WebMessageReceived += OnWebMessageReceived;
             // Links in the player (Unison song/curator pages) open in the browser, never in here.
             core.NavigationStarting += (_, e) =>
@@ -388,8 +397,11 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
         // (same idea as the extension's floor/ceiling over Spotify's analysis).
         _meterCeiling = Math.Max(peak, Math.Max(0.05f, _meterCeiling * 0.998f));
         double value = Math.Clamp(peak / _meterCeiling, 0, 1);
+        string notes = _notes?.Read() is { } heard
+            ? $",\"notes\":[{string.Join(',', heard.Select(n => n.ToString("0.##", CultureInfo.InvariantCulture)))}]"
+            : "";
         _web.CoreWebView2.PostWebMessageAsJson(
-            $"{{\"type\":\"loudness\",\"value\":{value.ToString("0.###", CultureInfo.InvariantCulture)}}}");
+            $"{{\"type\":\"loudness\",\"value\":{value.ToString("0.###", CultureInfo.InvariantCulture)}{notes}}}");
     }
 
     // ---- page's requests: static files and the "C# server" ---------------------------------
@@ -547,6 +559,8 @@ public sealed class LyricsWebWindow : Window, IMusicFlyout
         _isClosed = true;
         _closing.Cancel();
         _meterTimer?.Stop();
+        _notes?.Dispose();
+        _notes = null;
         _metadataDebounce?.Stop();
         UpdateSession(null);
         _web.Close();

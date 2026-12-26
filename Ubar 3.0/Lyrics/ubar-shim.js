@@ -10,6 +10,10 @@
   // The extension's "C# server" source: UBAR answers /lyrics itself on this origin.
   localStorage.setItem("upgraded-lyrics:API_BASE_URL", `${location.origin}/v1`);
 
+  // Keeps the extension off Spicetify's public CORS proxy: without a {url} placeholder this answers 403,
+  // and the extension then uses CosmosAsync below.
+  localStorage.setItem("spicetify:corsProxyTemplate", `${location.origin}/proxy`);
+
   const Player = {
     data: null,
     // The media session reports a position plus when it was taken; extrapolate while playing.
@@ -33,17 +37,37 @@
     addEventListener: (type, fn) => listeners[type]?.push(fn),
   };
 
+  // What UBAR heard in the last seconds, for loudnessAt and musicSource (both patched).
+  let heard = []; // { at, value }, oldest first
+  const music = {
+    notes: null, // how strongly each of the 12 notes sounds, 0..1; null: unknown
+    // 0..1 loudness ageMs ago
+    level(ageMs) {
+      const at = performance.now() - ageMs;
+      const next = heard.findLastIndex((h) => h.at <= at) + 1;
+      const [a, b] = [heard[next - 1], heard[next]];
+      if (!a || !b) return a?.value ?? 0;
+      return a.value + ((b.value - a.value) * (at - a.at)) / (b.at - a.at || 1);
+    },
+  };
+
   const fire = (type) => listeners[type].forEach((fn) => {
     try { fn(); } catch (err) { console.error("[UBAR shim]", type, err); }
   });
 
   host?.addEventListener("message", (e) => {
     const m = e.data;
-    if (m?.type === "loudness") { window.__ubarLoudness = m.value; return; }
+    if (m?.type === "loudness") {
+      const now = performance.now();
+      heard.push({ at: now, value: m.value });
+      if (heard[0].at < now - 8000) heard = heard.filter((h) => h.at > now - 6000); // the longest look back is 5 s (Ocean)
+      music.notes = m.notes ?? null;
+      return;
+    }
     if (m?.type !== "state") return;
     const prev = state;
     state = m;
-    if (!m.meter) window.__ubarLoudness = undefined;
+    window.__ubarMusic = m.meter ? music : undefined;
     Player.data = m.title
       ? {
           isPaused: m.isPaused,
@@ -61,7 +85,7 @@
   });
 
   // Spotify's per-track audio analysis has no Windows equivalent. One flat segment lets the
-  // extension's beat code run; loudnessAt (patched) then reads UBAR's live output meter.
+  // extension's beat code run; loudnessAt (patched) then reads what UBAR heard.
   // No meter: null, so the dots use the extension's own breathe animation.
   const getAudioData = async () => (state?.meter
     ? { segments: [{ start: 0, loudness_max_time: 0, loudness_start: -60, loudness_max: 0 }] }
